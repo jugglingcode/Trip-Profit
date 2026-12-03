@@ -1,0 +1,376 @@
+package com.tripprofit;
+
+import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
+import com.google.inject.Provides;
+import com.tripprofit.charges.ChargeTracker;
+import com.tripprofit.export.ExportService;
+import com.tripprofit.history.SessionHistory;
+import com.tripprofit.model.ProfitResult;
+import com.tripprofit.model.SessionRecord;
+import com.tripprofit.model.Snapshot;
+import com.tripprofit.ui.TripProfitPanel;
+import java.awt.image.BufferedImage;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.function.Predicate;
+import javax.inject.Inject;
+import javax.swing.SwingUtilities;
+import lombok.extern.slf4j.Slf4j;
+import net.runelite.api.ChatMessageType;
+import net.runelite.api.Client;
+import net.runelite.api.GameState;
+import net.runelite.api.Player;
+import net.runelite.api.events.ChatMessage;
+import net.runelite.client.callback.ClientThread;
+import net.runelite.client.config.ConfigManager;
+import net.runelite.client.eventbus.Subscribe;
+import net.runelite.client.events.ConfigChanged;
+import net.runelite.client.events.RuneScapeProfileChanged;
+import net.runelite.client.game.ItemManager;
+import net.runelite.client.plugins.Plugin;
+import net.runelite.client.plugins.PluginDescriptor;
+import net.runelite.client.ui.ClientToolbar;
+import net.runelite.client.ui.NavigationButton;
+import net.runelite.client.util.ImageUtil;
+import net.runelite.client.util.Text;
+import net.runelite.client.util.WildcardMatcher;
+
+/**
+ * Trip Profit: press Start before a trip and End after it to see exactly what was
+ * used and gained.
+ *
+ * <p>Threading: Swing button handlers run on the EDT, but reading item containers, varbits
+ * and item compositions must happen on the client thread. Every action therefore hops to
+ * the client thread with {@link ClientThread#invokeLater}, does all game reads and price
+ * maths there, and hands an immutable result back to Swing with
+ * {@link SwingUtilities#invokeLater}. {@link #startSnapshot} is only touched on the client thread.</p>
+ *
+ * <p>The running session's Start snapshot is saved to the RS profile config, so a client
+ * restart or crash mid-trip doesn't lose it, and switching accounts restores the right one.</p>
+ *
+ * <p>Finished sessions go into {@link SessionHistory} (global, capped by the History size
+ * setting) and can be exported through {@link ExportService}.</p>
+ */
+@Slf4j
+@PluginDescriptor(
+	name = "Trip Profit",
+	description = "Snapshot your inventory, gear, rune pouch and charges before and after a trip to see what you used and what you made",
+	tags = {"profit", "loot", "supplies", "cost", "gp", "trip", "pvm", "boss", "charges"}
+)
+public class TripProfitPlugin extends Plugin
+{
+	@Inject
+	private Client client;
+
+	@Inject
+	private ClientThread clientThread;
+
+	@Inject
+	private ClientToolbar clientToolbar;
+
+	@Inject
+	private ConfigManager configManager;
+
+	@Inject
+	private ItemManager itemManager;
+
+	@Inject
+	private Gson gson;
+
+	@Inject
+	private TripProfitConfig config;
+
+	@Inject
+	private SnapshotService snapshotService;
+
+	@Inject
+	private ChargeTracker chargeTracker;
+
+	@Inject
+	private ProfitCalculator calculator;
+
+	@Inject
+	private SessionHistory sessionHistory;
+
+	@Inject
+	private ExportService exportService;
+
+	private TripProfitPanel panel;
+	private NavigationButton navButton;
+
+	/** Start of the running session, or null. Client thread only. */
+	private Snapshot startSnapshot;
+
+	@Provides
+	TripProfitConfig provideConfig(ConfigManager configManager)
+	{
+		return configManager.getConfig(TripProfitConfig.class);
+	}
+
+	@Override
+	protected void startUp()
+	{
+		sessionHistory.load();
+		panel = new TripProfitPanel(this, itemManager, config, sessionHistory, exportService);
+
+		final BufferedImage icon = ImageUtil.loadImageResource(getClass(), "icon.png");
+		navButton = NavigationButton.builder()
+			.tooltip("Trip Profit")
+			.icon(icon)
+			.priority(7)
+			.panel(panel)
+			.build();
+		clientToolbar.addNavigation(navButton);
+
+		// If the plugin is enabled while logged in, pick up state now instead of at next login
+		clientThread.invokeLater(() ->
+		{
+			if (client.getGameState() == GameState.LOGGED_IN)
+			{
+				loadProfileState();
+			}
+		});
+	}
+
+	@Override
+	protected void shutDown()
+	{
+		clientToolbar.removeNavigation(navButton);
+		panel.shutdown();
+		panel = null;
+		navButton = null;
+		startSnapshot = null; // still persisted; restored when the plugin is re-enabled
+	}
+
+	@Subscribe
+	public void onRuneScapeProfileChanged(RuneScapeProfileChanged event)
+	{
+		// Logged into (possibly another) account: load its charges and any session in progress
+		clientThread.invokeLater(this::loadProfileState);
+	}
+
+	@Subscribe
+	public void onChatMessage(ChatMessage event)
+	{
+		if (!config.trackCharges())
+		{
+			return;
+		}
+		final ChatMessageType type = event.getType();
+		if (type == ChatMessageType.GAMEMESSAGE || type == ChatMessageType.SPAM)
+		{
+			chargeTracker.onGameMessage(event.getMessage());
+		}
+	}
+
+	@Subscribe
+	public void onConfigChanged(ConfigChanged event)
+	{
+		if (!TripProfitConfig.GROUP.equals(event.getGroup()) || panel == null)
+		{
+			return;
+		}
+		final String key = event.getKey();
+		if (SessionHistory.KEY.equals(key) || TripProfitConfig.KEY_ACTIVE_SESSION.equals(key)
+			|| TripProfitConfig.KEY_CHARGE_STATE.equals(key))
+		{
+			return; // our own saved data, not a setting the user changed
+		}
+		if ("historySize".equals(key))
+		{
+			sessionHistory.applyLimit();
+		}
+		SwingUtilities.invokeLater(() ->
+		{
+			if (panel != null)
+			{
+				panel.rerender();
+			}
+		});
+	}
+
+	/** Called from the panel (EDT). */
+	public void startSession()
+	{
+		clientThread.invokeLater(() ->
+		{
+			if (client.getGameState() != GameState.LOGGED_IN)
+			{
+				toPanel(p -> p.showMessage("Log in before starting a session.", true));
+				return;
+			}
+
+			final SnapshotService.Capture capture = snapshotService.capture();
+			startSnapshot = capture.getSnapshot();
+			persistSession();
+			log.info("Profit session started ({} item types, {} charged items)",
+				capture.getItemTypes(), capture.getChargedItems());
+
+			final String info = describe(capture);
+			final long started = startSnapshot.getTimestamp();
+			toPanel(p -> p.onSessionStarted(started, info));
+		});
+	}
+
+	/** Called from the panel (EDT). */
+	public void endSession()
+	{
+		clientThread.invokeLater(() ->
+		{
+			if (startSnapshot == null)
+			{
+				toPanel(p -> p.showMessage("No session is running. Press Start first.", true));
+				return;
+			}
+			if (client.getGameState() != GameState.LOGGED_IN)
+			{
+				toPanel(p -> p.showMessage("Log in to end the session; your Start snapshot is saved.", true));
+				return;
+			}
+
+			final SnapshotService.Capture end = snapshotService.capture();
+			final ProfitResult result = calculator.calculate(
+				startSnapshot,
+				end.getSnapshot(),
+				new ItemManagerPriceLookup(itemManager, config.priceSource()),
+				config.groupDoses(),
+				ignoredItemsPredicate());
+
+			startSnapshot = null;
+			configManager.unsetRSProfileConfiguration(TripProfitConfig.GROUP, TripProfitConfig.KEY_ACTIVE_SESSION);
+			log.info("Profit session ended: net GE {}, net HA {}, {} used, {} gained, {} charge rows",
+				result.getNetGe(), result.getNetHa(), result.getUsed().size(), result.getGained().size(), result.getCharges().size());
+
+			final SessionRecord record = SessionRecord.create(accountName(), result);
+			if (config.historySize() > 0)
+			{
+				sessionHistory.add(record);
+			}
+			toPanel(p -> p.onSessionEnded(record));
+		});
+	}
+
+	/** Discard the running session without calculating anything. Called from the panel (EDT). */
+	public void cancelSession()
+	{
+		clientThread.invokeLater(() ->
+		{
+			startSnapshot = null;
+			configManager.unsetRSProfileConfiguration(TripProfitConfig.GROUP, TripProfitConfig.KEY_ACTIVE_SESSION);
+			toPanel(TripProfitPanel::onSessionCancelled);
+		});
+	}
+
+	/** Display name of the logged-in player, for history and exports. Client thread only. */
+	private String accountName()
+	{
+		final Player player = client.getLocalPlayer();
+		if (player == null || player.getName() == null)
+		{
+			return "";
+		}
+		// sanitize: player names can contain non-breaking spaces
+		return Text.sanitize(player.getName());
+	}
+
+	private void loadProfileState()
+	{
+		chargeTracker.load();
+
+		startSnapshot = null;
+		final String json = configManager.getRSProfileConfiguration(TripProfitConfig.GROUP, TripProfitConfig.KEY_ACTIVE_SESSION);
+		if (json != null && !json.isEmpty())
+		{
+			try
+			{
+				startSnapshot = gson.fromJson(json, Snapshot.class);
+			}
+			catch (JsonParseException e)
+			{
+				log.warn("Discarding unreadable saved session", e);
+			}
+		}
+
+		if (startSnapshot != null)
+		{
+			log.debug("Restored running session from {}", startSnapshot.getTimestamp());
+			final long started = startSnapshot.getTimestamp();
+			toPanel(p -> p.onSessionStarted(started, "Restored session in progress"));
+		}
+		else
+		{
+			toPanel(TripProfitPanel::onNoSession);
+		}
+	}
+
+	private void persistSession()
+	{
+		configManager.setRSProfileConfiguration(TripProfitConfig.GROUP, TripProfitConfig.KEY_ACTIVE_SESSION, gson.toJson(startSnapshot));
+	}
+
+	private Predicate<String> ignoredItemsPredicate()
+	{
+		final List<String> patterns = new ArrayList<>();
+		for (String s : config.ignoredItems().split(","))
+		{
+			final String p = s.trim().toLowerCase(Locale.ROOT);
+			if (!p.isEmpty())
+			{
+				patterns.add(p);
+			}
+		}
+		return name ->
+		{
+			final String lower = name.toLowerCase(Locale.ROOT);
+			for (String p : patterns)
+			{
+				if (WildcardMatcher.matches(p, lower))
+				{
+					return true;
+				}
+			}
+			return false;
+		};
+	}
+
+	private static String describe(SnapshotService.Capture c)
+	{
+		final StringBuilder sb = new StringBuilder("Captured ").append(c.getItemTypes()).append(" item types");
+		if (c.getPouchRuneStacks() > 0)
+		{
+			sb.append(", rune pouch");
+		}
+		if (c.isQuiver())
+		{
+			sb.append(", quiver");
+		}
+		if (c.isLootingBag())
+		{
+			sb.append(", looting bag");
+		}
+		if (c.getChargedItems() > 0)
+		{
+			sb.append(", ").append(c.getChargedItems()).append(" charged");
+		}
+		return sb.toString();
+	}
+
+	private interface PanelAction
+	{
+		void run(TripProfitPanel panel);
+	}
+
+	private void toPanel(PanelAction action)
+	{
+		SwingUtilities.invokeLater(() ->
+		{
+			// panel is null if the plugin was turned off while work was queued
+			if (panel != null)
+			{
+				action.run(panel);
+			}
+		});
+	}
+}
