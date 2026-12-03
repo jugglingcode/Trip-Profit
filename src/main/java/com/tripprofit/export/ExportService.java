@@ -10,34 +10,35 @@ import java.awt.datatransfer.StringSelection;
 import java.awt.datatransfer.Transferable;
 import java.awt.datatransfer.UnsupportedFlavorException;
 import java.awt.image.BufferedImage;
-import java.io.File;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.inject.Inject;
 import javax.inject.Singleton;
-import javax.swing.JFileChooser;
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
-import javax.swing.filechooser.FileNameExtensionFilter;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.ui.FontManager;
 import net.runelite.client.util.AsyncBufferedImage;
+import net.runelite.client.util.Filepath;
 
 /**
  * The three export actions. Called on the EDT; each reports back through {@link Feedback}
  * so the panel can show "Copied to clipboard" etc. in its status line.
+ *
+ * <p>File access goes through RuneLite's {@link Filepath} (required for Plugin Hub plugins):
+ * the CSV location comes from a {@link Filepath.Chooser}, so the plugin can only write where
+ * the user explicitly chose to save.</p>
  */
 @Slf4j
 @Singleton
@@ -53,7 +54,8 @@ public class ExportService
 	private static final DateTimeFormatter FILE_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmm");
 
 	private final ItemManager itemManager;
-	private File lastDirectory;
+	/** Folder of the last export, so the next save dialog opens there. */
+	private Filepath lastDirectory;
 
 	@Inject
 	ExportService(ItemManager itemManager)
@@ -65,34 +67,41 @@ public class ExportService
 
 	public void exportCsv(Component parent, SessionRecord record, Feedback feedback)
 	{
-		final JFileChooser chooser = new JFileChooser(lastDirectory);
-		chooser.setDialogTitle("Export session to CSV");
-		chooser.setFileFilter(new FileNameExtensionFilter("CSV spreadsheet (*.csv)", "csv"));
-		chooser.setSelectedFile(new File(lastDirectory, defaultFileName(record)));
-		if (chooser.showSaveDialog(parent) != JFileChooser.APPROVE_OPTION)
+		final Filepath.Chooser chooser = new Filepath.Chooser() // choosers are single-use
+			.setIsSave()
+			.setAcceptsFiles()
+			.setDialogTitle("Export session to CSV")
+			.addExtensionFilter("CSV spreadsheet (*.csv)", "csv")
+			.setDefaultExtension("csv");
+		if (lastDirectory != null)
 		{
-			return;
+			chooser.setCurrentDirectory(lastDirectory); // must come before setFileName
+		}
+		chooser.setFileName(defaultFileName(record));
+
+		final List<Filepath> selected = chooser.showDialog(parent);
+		if (selected == null || selected.isEmpty())
+		{
+			return; // cancelled
 		}
 
-		File file = chooser.getSelectedFile();
-		if (!file.getName().toLowerCase().endsWith(".csv"))
-		{
-			file = new File(file.getParentFile(), file.getName() + ".csv");
-		}
-		if (file.exists() && JOptionPane.showConfirmDialog(parent, file.getName() + " already exists. Replace it?",
+		final Filepath file = selected.get(0);
+		if (file.exists() && JOptionPane.showConfirmDialog(parent, file.getFileName() + " already exists. Replace it?",
 			"Export CSV", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.YES_OPTION)
 		{
 			return;
 		}
-		lastDirectory = file.getParentFile();
+		if (!file.isRoot())
+		{
+			lastDirectory = file.getParent();
+		}
 
 		try
 		{
-			// UTF-8 with a BOM so Excel doesn't mangle any non-ASCII names
-			final String csv = "﻿" + CsvExporter.toCsv(record, ZoneId.systemDefault());
-			Files.write(file.toPath(), csv.getBytes(StandardCharsets.UTF_8));
+			// Filepath.write(String) writes UTF-8; the BOM makes Excel read it as UTF-8 too
+			file.write("\uFEFF" + CsvExporter.toCsv(record, ZoneId.systemDefault()));
 			log.debug("Exported session {} to {}", record.getId(), file);
-			feedback.show("Saved " + file.getName(), false);
+			feedback.show("Saved " + file.getFileName(), false);
 		}
 		catch (IOException e)
 		{

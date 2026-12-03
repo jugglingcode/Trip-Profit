@@ -56,6 +56,7 @@ import net.runelite.client.util.WildcardMatcher;
 @Slf4j
 @PluginDescriptor(
 	name = "Trip Profit",
+	internalName = "trip-profit", // must match the plugin-hub file name; required for Filepath
 	description = "Snapshot your inventory, gear, rune pouch and charges before and after a trip to see what you used and what you made",
 	tags = {"profit", "loot", "supplies", "cost", "gp", "trip", "pvm", "boss", "charges"}
 )
