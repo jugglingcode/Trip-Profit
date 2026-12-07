@@ -38,22 +38,26 @@ public class SnapshotService
 		int pouchRuneStacks;
 		boolean quiver;
 		boolean lootingBag;
+		/** When the looting bag contents used were last seen (epoch ms), 0 if not used. */
+		long lootingBagUpdatedAt;
 		int chargedItems;
 	}
 
 	private final Client client;
 	private final ItemManager itemManager;
 	private final RunePouchReader runePouchReader;
+	private final LootingBagCache lootingBagCache;
 	private final ChargeTracker chargeTracker;
 	private final TripProfitConfig config;
 
 	@Inject
 	SnapshotService(Client client, ItemManager itemManager, RunePouchReader runePouchReader,
-		ChargeTracker chargeTracker, TripProfitConfig config)
+		LootingBagCache lootingBagCache, ChargeTracker chargeTracker, TripProfitConfig config)
 	{
 		this.client = client;
 		this.itemManager = itemManager;
 		this.runePouchReader = runePouchReader;
+		this.lootingBagCache = lootingBagCache;
 		this.chargeTracker = chargeTracker;
 		this.config = config;
 	}
@@ -95,17 +99,17 @@ public class SnapshotService
 			}
 		}
 
-		// Looting bag: a real container, but only populated after the bag has been opened/checked
+		// Looting bag: read from the cache of the last time the game sent its contents, because
+		// the live container is only populated some of the time (see LootingBagCache)
 		boolean lootingBag = false;
-		if (config.includeLootingBag()
+		if (config.includeLootingBag() && lootingBagCache.isKnown()
 			&& contains(inventory, id -> id == ItemID.LOOTING_BAG || id == ItemID.LOOTING_BAG_OPEN))
 		{
-			final ItemContainer bag = client.getItemContainer(InventoryID.LOOTING_BAG);
-			if (bag != null)
+			for (Map.Entry<Integer, Long> e : lootingBagCache.getItems().entrySet())
 			{
-				addContainer(bag, items, null);
-				lootingBag = true;
+				items.merge(itemManager.canonicalize(e.getKey()), e.getValue(), Long::sum);
 			}
+			lootingBag = true;
 		}
 
 		if (config.trackCharges())
@@ -116,7 +120,8 @@ public class SnapshotService
 		final Snapshot snapshot = new Snapshot(System.currentTimeMillis(), items, charges);
 		log.debug("Snapshot: {} item types, pouch stacks {}, quiver {}, looting bag {}, charged items {}",
 			items.size(), pouchStacks, quiver, lootingBag, charges.size());
-		return new Capture(snapshot, items.size(), pouchStacks, quiver, lootingBag, charges.size());
+		return new Capture(snapshot, items.size(), pouchStacks, quiver, lootingBag,
+			lootingBag ? lootingBagCache.getUpdatedAt() : 0, charges.size());
 	}
 
 	private void addContainer(ItemContainer container, Map<Integer, Long> items, List<ChargeTracker.HeldItem> held)

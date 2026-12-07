@@ -12,7 +12,7 @@ Press **Start Trip** before you leave, **End Trip** when you're back. It snapsho
 | Equipment | `InventoryID.WORN` |
 | Rune pouch / Divine rune pouch | Varbits `RUNE_POUCH_TYPE_1..6` + `RUNE_POUCH_QUANTITY_1..6` → item id via enum `RUNEPOUCH_RUNE` (same as the Rune Pouch plugin). Only when a pouch is in the inventory. |
 | Dizana's quiver | Varps `DIZANAS_QUIVER_TEMP_AMMO` / `_AMOUNT`, when the worn cape has param `QUIVER_AMMO_AVAILABLE` |
-| Looting bag | `InventoryID.LOOTING_BAG` (only after you've opened/checked it this login) |
+| Looting bag | Cached from `InventoryID.LOOTING_BAG` each time the game sends it (opening, checking or depositing into the bag). Remembered per account across restarts, and only counted while the bag is in your inventory. |
 | Blowpipe darts & scales | Parsed from the blowpipe **Check** message, then treated as normal items |
 | Weapon charges | Parsed from **Check** messages (`Your Trident of the swamp has 2,345 charges.`) |
 | Jewellery charges | Read from RuneLite's built-in **Item Charges** plugin (dodgy, binding, forging, slaughter, expeditious, clay, chemistry, bounty, blood essence, …) |
@@ -66,11 +66,26 @@ Every result (live or from history) has a **CSV / Discord / Image** button row:
 
 ---
 
+## Live tracking & overlay
+
+While a trip is running, the plugin re-checks what you're carrying every few seconds (**Live update interval**, default 3 s). The Session tab then shows the live breakdown of what you've used and gained so far. End Trip still does one final, fresh calculation.
+
+The on-screen overlay has three settings in the **Overlay** section:
+
+- **Overlay**: show the overlay at all
+- **Status**: "Trip Started" in green or "Trip Not Started" in red, so you don't forget to press Start
+- **Session**: the running trip's net gain/loss in GP (GE prices)
+
+Hold **ALT** and drag the overlay to move it (ALT + right-click resets its position).
+
+---
+
 ## Config highlights
 
 - **Price source** — RuneLite setting / GE guide / Wiki real-time
 - **Track item charges** — on/off for weapons + jewellery
-- **Include looting bag**
+- **Live update interval** — how often the running trip is recalculated (1–60 s)
+- **Include looting bag** — uses the bag's contents from the last time you opened, checked or deposited into it
 - **Ignored items** — comma-separated names, supports `*` wildcards (default: `Vial`)
 - **Group doses & charges**
 - **Show High Alch values**

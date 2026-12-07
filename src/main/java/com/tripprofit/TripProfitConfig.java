@@ -5,6 +5,7 @@ import net.runelite.client.config.ConfigGroup;
 import net.runelite.client.config.ConfigItem;
 import net.runelite.client.config.ConfigSection;
 import net.runelite.client.config.Range;
+import net.runelite.client.config.Units;
 
 @ConfigGroup(TripProfitConfig.GROUP)
 public interface TripProfitConfig extends Config
@@ -49,6 +50,13 @@ public interface TripProfitConfig extends Config
 	)
 	String displaySection = "display";
 
+	@ConfigSection(
+		name = "Overlay",
+		description = "On-screen reminder and live profit. Hold ALT and drag to move it.",
+		position = 2
+	)
+	String overlaySection = "overlay";
+
 	@ConfigItem(
 		keyName = "priceSource",
 		name = "Price source",
@@ -74,11 +82,26 @@ public interface TripProfitConfig extends Config
 		return true;
 	}
 
+	@Range(min = 1, max = 60)
+	@Units(Units.SECONDS)
+	@ConfigItem(
+		keyName = "liveUpdateInterval",
+		name = "Live update interval",
+		description = "While a trip is running, re-check what you're carrying this often and update the live results in the side panel and overlay",
+		position = 2,
+		section = trackingSection
+	)
+	default int liveUpdateInterval()
+	{
+		return 3;
+	}
+
 	@ConfigItem(
 		keyName = "includeLootingBag",
 		name = "Include looting bag",
-		description = "Count the looting bag contents. The bag must have been opened or checked at least once this login.",
-		position = 2,
+		description = "Count the looting bag contents, as of the last time you opened, checked or deposited into it.<br>"
+			+ "The contents are remembered per account, even across restarts.",
+		position = 3,
 		section = trackingSection
 	)
 	default boolean includeLootingBag()
@@ -90,7 +113,7 @@ public interface TripProfitConfig extends Config
 		keyName = "ignoredItems",
 		name = "Ignored items",
 		description = "Comma-separated item names to leave out of results. Supports * wildcards, e.g. Vial, *teleport tablet",
-		position = 3,
+		position = 4,
 		section = trackingSection
 	)
 	default String ignoredItems()
@@ -143,6 +166,42 @@ public interface TripProfitConfig extends Config
 		section = displaySection
 	)
 	default boolean confirmRestart()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "showOverlay",
+		name = "Overlay",
+		description = "Show the Trip Profit overlay. Hold ALT and drag it to move it.",
+		position = 0,
+		section = overlaySection
+	)
+	default boolean showOverlay()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "overlayStatus",
+		name = "Status",
+		description = "Show 'Trip Started' in green or 'Trip Not Started' in red, so you don't forget to press Start",
+		position = 1,
+		section = overlaySection
+	)
+	default boolean overlayStatus()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "overlaySession",
+		name = "Session",
+		description = "Show the running trip's net gain or loss in GP (GE prices)",
+		position = 2,
+		section = overlaySection
+	)
+	default boolean overlaySession()
 	{
 		return true;
 	}

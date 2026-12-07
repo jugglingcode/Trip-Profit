@@ -16,6 +16,7 @@ import java.awt.GridLayout;
 import java.awt.Insets;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.util.Collections;
 import java.util.List;
 import javax.swing.JButton;
 import javax.swing.JComponent;
@@ -52,6 +53,8 @@ class ResultsView extends JPanel
 	private final Actions actions;
 
 	private SessionRecord record;
+	/** Live view of the running session: no export row, no duration (the status bar has it). */
+	private boolean live;
 
 	// Collapsed state survives re-renders
 	private boolean usedCollapsed;
@@ -70,7 +73,40 @@ class ResultsView extends JPanel
 	void setRecord(SessionRecord record)
 	{
 		this.record = record;
+		this.live = false;
 		render();
+	}
+
+	/**
+	 * Show an in-progress result. Called every few seconds, so it only rebuilds the view when
+	 * something actually changed; otherwise rows would flicker and tooltips would vanish.
+	 */
+	void setLive(ProfitResult result)
+	{
+		if (live && record != null && sameContent(record.getResult(), result))
+		{
+			return;
+		}
+		this.record = new SessionRecord("live", "", result, Collections.emptyList());
+		this.live = true;
+		render();
+	}
+
+	boolean isLive()
+	{
+		return live;
+	}
+
+	/** Same rows and totals, ignoring the timestamps (which change on every update). */
+	private static boolean sameContent(ProfitResult a, ProfitResult b)
+	{
+		return a.getUsed().equals(b.getUsed())
+			&& a.getGained().equals(b.getGained())
+			&& a.getCharges().equals(b.getCharges())
+			&& a.getGeUsed() == b.getGeUsed()
+			&& a.getHaUsed() == b.getHaUsed()
+			&& a.getGeGained() == b.getGeGained()
+			&& a.getHaGained() == b.getHaGained();
 	}
 
 	SessionRecord getRecord()
@@ -88,9 +124,12 @@ class ResultsView extends JPanel
 			add(buildSummary(r), c);
 			c.gridy++;
 
-			c.insets = new Insets(4, 0, 0, 0);
-			add(buildExportRow(), c);
-			c.gridy++;
+			if (!live)
+			{
+				c.insets = new Insets(4, 0, 0, 0);
+				add(buildExportRow(), c);
+				c.gridy++;
+			}
 
 			c.insets = new Insets(8, 0, 0, 0);
 			add(buildItemSection("Used", r.getUsed(), true, usedCollapsed, v -> usedCollapsed = v), c);
@@ -154,7 +193,7 @@ class ResultsView extends JPanel
 		p.setBorder(new EmptyBorder(8, 8, 8, 8));
 		final GridBagConstraints c = column();
 
-		final JLabel netLabel = new JLabel("Net profit (GE)");
+		final JLabel netLabel = new JLabel(live ? "Net so far (GE) · live" : "Net profit (GE)");
 		netLabel.setFont(FontManager.getRunescapeSmallFont());
 		netLabel.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
 		p.add(netLabel, c);
@@ -171,13 +210,16 @@ class ResultsView extends JPanel
 		p.add(summaryLine("Net profit (HA)", r.getNetHa(), true), c);
 		c.gridy++;
 		c.insets = new Insets(2, 0, 0, 0);
-		if (r.getNetGePerHour() != 0)
+		if (!live)
 		{
-			p.add(summaryLine("GE profit / hour", r.getNetGePerHour(), true), c);
+			if (r.getNetGePerHour() != 0)
+			{
+				p.add(summaryLine("GE profit / hour", r.getNetGePerHour(), true), c);
+				c.gridy++;
+			}
+			p.add(textLine("Duration", Formats.duration(r.getDurationMillis())), c);
 			c.gridy++;
 		}
-		p.add(textLine("Duration", Formats.duration(r.getDurationMillis())), c);
-		c.gridy++;
 
 		c.insets = new Insets(8, 0, 0, 0);
 		p.add(separator(), c);

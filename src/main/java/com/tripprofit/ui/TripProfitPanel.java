@@ -5,6 +5,7 @@ import com.tripprofit.TripProfitConfig;
 import com.tripprofit.TripProfitPlugin;
 import com.tripprofit.export.ExportService;
 import com.tripprofit.history.SessionHistory;
+import com.tripprofit.model.ProfitResult;
 import com.tripprofit.model.SessionRecord;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -34,7 +35,8 @@ import net.runelite.client.ui.PluginPanel;
 /**
  * Side panel with two tabs:
  * <ul>
- *   <li><b>Session</b>: status, Start/End, and the result of the session that just ended.</li>
+ *   <li><b>Session</b>: status and Start/End. While a trip runs it shows the live breakdown
+ *   (refreshed every "Live update interval" seconds); afterwards, the final result.</li>
  *   <li><b>History</b>: previous sessions; click one to re-open its full breakdown.</li>
  * </ul>
  * Both show results with the same {@link ResultsView}, which carries the CSV / Discord / Image
@@ -207,6 +209,15 @@ public class TripProfitPanel extends PluginPanel
 		clock.start();
 	}
 
+	/** Live breakdown of the running trip. Ignored if the session has already ended. */
+	public void onLiveUpdate(ProfitResult result)
+	{
+		if (active)
+		{
+			liveView.setLive(result);
+		}
+	}
+
 	/** @param record the finished session; already added to history by the plugin. */
 	public void onSessionEnded(SessionRecord record)
 	{
@@ -229,6 +240,10 @@ public class TripProfitPanel extends PluginPanel
 	{
 		active = false;
 		clock.stop();
+		if (liveView.isLive())
+		{
+			liveView.setRecord(null); // a discarded trip's live numbers are meaningless now
+		}
 		updateStatus();
 		if (liveView.getRecord() == null)
 		{

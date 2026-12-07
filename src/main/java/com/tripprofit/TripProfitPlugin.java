@@ -11,7 +11,9 @@ import com.tripprofit.model.SessionRecord;
 import com.tripprofit.model.Snapshot;
 import com.tripprofit.ui.TripProfitPanel;
 import java.awt.image.BufferedImage;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Predicate;
@@ -22,7 +24,10 @@ import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
 import net.runelite.api.Player;
+import net.runelite.api.gameval.InventoryID;
 import net.runelite.api.events.ChatMessage;
+import net.runelite.api.events.GameTick;
+import net.runelite.api.events.ItemContainerChanged;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
@@ -33,6 +38,7 @@ import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.ui.ClientToolbar;
 import net.runelite.client.ui.NavigationButton;
+import net.runelite.client.ui.overlay.OverlayManager;
 import net.runelite.client.util.ImageUtil;
 import net.runelite.client.util.Text;
 import net.runelite.client.util.WildcardMatcher;
@@ -49,6 +55,10 @@ import net.runelite.client.util.WildcardMatcher;
  *
  * <p>The running session's Start snapshot is saved to the RS profile config, so a client
  * restart or crash mid-trip doesn't lose it, and switching accounts restores the right one.</p>
+ *
+ * <p>While a session runs, {@link #onGameTick} re-snapshots every "Live update interval" seconds
+ * and recalculates against the Start snapshot, so the side panel and {@link TripProfitOverlay}
+ * show what has been used and gained so far. End does one final, fresh calculation.</p>
  *
  * <p>Finished sessions go into {@link SessionHistory} (global, capped by the History size
  * setting) and can be exported through {@link ExportService}.</p>
@@ -90,6 +100,9 @@ public class TripProfitPlugin extends Plugin
 	private ChargeTracker chargeTracker;
 
 	@Inject
+	private LootingBagCache lootingBagCache;
+
+	@Inject
 	private ProfitCalculator calculator;
 
 	@Inject
@@ -98,11 +111,21 @@ public class TripProfitPlugin extends Plugin
 	@Inject
 	private ExportService exportService;
 
+	@Inject
+	private OverlayManager overlayManager;
+
+	@Inject
+	private TripProfitOverlay overlay;
+
 	private TripProfitPanel panel;
 	private NavigationButton navButton;
 
 	/** Start of the running session, or null. Client thread only. */
 	private Snapshot startSnapshot;
+
+	/** Latest live calculation for the running session, or null. Client thread only. */
+	private ProfitResult liveResult;
+	private long lastLiveUpdate;
 
 	@Provides
 	TripProfitConfig provideConfig(ConfigManager configManager)
@@ -124,6 +147,7 @@ public class TripProfitPlugin extends Plugin
 			.panel(panel)
 			.build();
 		clientToolbar.addNavigation(navButton);
+		overlayManager.add(overlay);
 
 		// If the plugin is enabled while logged in, pick up state now instead of at next login
 		clientThread.invokeLater(() ->
@@ -139,10 +163,74 @@ public class TripProfitPlugin extends Plugin
 	protected void shutDown()
 	{
 		clientToolbar.removeNavigation(navButton);
+		overlayManager.remove(overlay);
 		panel.shutdown();
 		panel = null;
 		navButton = null;
 		startSnapshot = null; // still persisted; restored when the plugin is re-enabled
+		liveResult = null;
+	}
+
+	/** True while a trip is running. Client thread (overlay render). */
+	boolean isSessionActive()
+	{
+		return startSnapshot != null;
+	}
+
+	/** Latest live result, or null before the first update. Client thread (overlay render). */
+	ProfitResult getLiveResult()
+	{
+		return liveResult;
+	}
+
+	@Subscribe
+	public void onItemContainerChanged(ItemContainerChanged event)
+	{
+		// The server sends the looting bag whenever it's opened, checked, or its contents change
+		// (deposits, banking it out). Remember it, since the container itself comes and goes.
+		if (event.getContainerId() == InventoryID.LOOTING_BAG)
+		{
+			lootingBagCache.update(event.getItemContainer());
+		}
+	}
+
+	@Subscribe
+	public void onGameTick(GameTick tick)
+	{
+		if (startSnapshot == null)
+		{
+			return;
+		}
+		final long now = System.currentTimeMillis();
+		if (now - lastLiveUpdate >= config.liveUpdateInterval() * 1000L)
+		{
+			lastLiveUpdate = now;
+			updateLive();
+		}
+	}
+
+	/** Re-snapshot and recalculate against Start. Client thread only. */
+	private void updateLive()
+	{
+		// Right after login or a world hop the inventory may not have arrived yet; a snapshot
+		// then would make everything look "used", so skip this round.
+		if (client.getGameState() != GameState.LOGGED_IN || client.getItemContainer(InventoryID.INV) == null)
+		{
+			return;
+		}
+		final ProfitResult result = calculateAgainstStart(snapshotService.capture().getSnapshot());
+		liveResult = result;
+		toPanel(p -> p.onLiveUpdate(result));
+	}
+
+	private ProfitResult calculateAgainstStart(Snapshot end)
+	{
+		return calculator.calculate(
+			startSnapshot,
+			end,
+			new ItemManagerPriceLookup(itemManager, config.priceSource()),
+			config.groupDoses(),
+			ignoredItemsPredicate());
 	}
 
 	@Subscribe
@@ -212,6 +300,8 @@ public class TripProfitPlugin extends Plugin
 			final String info = describe(capture);
 			final long started = startSnapshot.getTimestamp();
 			toPanel(p -> p.onSessionStarted(started, info));
+			lastLiveUpdate = System.currentTimeMillis();
+			updateLive(); // show an empty live breakdown straight away
 		});
 	}
 
@@ -232,14 +322,10 @@ public class TripProfitPlugin extends Plugin
 			}
 
 			final SnapshotService.Capture end = snapshotService.capture();
-			final ProfitResult result = calculator.calculate(
-				startSnapshot,
-				end.getSnapshot(),
-				new ItemManagerPriceLookup(itemManager, config.priceSource()),
-				config.groupDoses(),
-				ignoredItemsPredicate());
+			final ProfitResult result = calculateAgainstStart(end.getSnapshot());
 
 			startSnapshot = null;
+			liveResult = null;
 			configManager.unsetRSProfileConfiguration(TripProfitConfig.GROUP, TripProfitConfig.KEY_ACTIVE_SESSION);
 			log.info("Profit session ended: net GE {}, net HA {}, {} used, {} gained, {} charge rows",
 				result.getNetGe(), result.getNetHa(), result.getUsed().size(), result.getGained().size(), result.getCharges().size());
@@ -259,6 +345,7 @@ public class TripProfitPlugin extends Plugin
 		clientThread.invokeLater(() ->
 		{
 			startSnapshot = null;
+			liveResult = null;
 			configManager.unsetRSProfileConfiguration(TripProfitConfig.GROUP, TripProfitConfig.KEY_ACTIVE_SESSION);
 			toPanel(TripProfitPanel::onSessionCancelled);
 		});
@@ -279,8 +366,11 @@ public class TripProfitPlugin extends Plugin
 	private void loadProfileState()
 	{
 		chargeTracker.load();
+		lootingBagCache.load();
 
 		startSnapshot = null;
+		liveResult = null;
+		lastLiveUpdate = 0; // a restored session gets a live update on the next tick
 		final String json = configManager.getRSProfileConfiguration(TripProfitConfig.GROUP, TripProfitConfig.KEY_ACTIVE_SESSION);
 		if (json != null && !json.isEmpty())
 		{
@@ -349,7 +439,9 @@ public class TripProfitPlugin extends Plugin
 		}
 		if (c.isLootingBag())
 		{
-			sb.append(", looting bag");
+			sb.append(", looting bag (last seen ")
+				.append(new SimpleDateFormat("HH:mm").format(new Date(c.getLootingBagUpdatedAt())))
+				.append(')');
 		}
 		if (c.getChargedItems() > 0)
 		{
