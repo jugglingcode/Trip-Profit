@@ -6,6 +6,8 @@ import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 import com.tripprofit.export.CsvExporter;
 import com.tripprofit.export.DiscordFormatter;
+import com.tripprofit.export.JsonExporter;
+import com.google.gson.JsonObject;
 import com.tripprofit.model.ChargeUsage;
 import com.tripprofit.model.ItemDelta;
 import com.tripprofit.model.ProfitResult;
@@ -121,6 +123,27 @@ public class ExportTest
 			r.getCharges(), r.getGeUsed(), r.getHaUsed(), 0, 0, r.getGeChargeCost(), r.getHaChargeCost());
 		final String msg = DiscordFormatter.format(new SessionRecord("x", "Moose", loss, rec.getTopCosts()), UTC);
 		assertTrue(msg.contains("- Net profit (GE)  -"));
+	}
+
+	@Test
+	public void jsonHasMetadataTotalsAndRows()
+	{
+		final SessionRecord rec = sample();
+		final String json = JsonExporter.toJson(rec, UTC, new Gson());
+		final JsonObject o = new Gson().fromJson(json, JsonObject.class);
+
+		assertEquals("Moose", o.get("account").getAsString());
+		assertEquals("2025-12-02T17:00Z", o.get("start").getAsString());
+		assertEquals(3723, o.get("durationSeconds").getAsLong());
+		assertEquals(rec.getNetGe(), o.getAsJsonObject("totals").get("netGe").getAsLong());
+		assertEquals(rec.getResult().getUsed().size(), o.getAsJsonArray("used").size());
+		assertEquals(rec.getResult().getGained().size(), o.getAsJsonArray("gained").size());
+		final JsonObject prayer = o.getAsJsonArray("used").get(1).getAsJsonObject();
+		assertEquals("Prayer potion", prayer.get("name").getAsString());
+		assertEquals("doses", prayer.get("unit").getAsString());
+		assertEquals(2450, prayer.get("geEach").getAsLong());
+		assertTrue(o.getAsJsonArray("gained").get(0).getAsJsonObject().get("unit").isJsonNull());
+		assertEquals(150, o.getAsJsonArray("charges").get(0).getAsJsonObject().get("used").getAsInt());
 	}
 
 	@Test

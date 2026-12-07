@@ -3,6 +3,7 @@ package com.tripprofit.ui;
 import com.tripprofit.Formats;
 import com.tripprofit.TripProfitConfig;
 import com.tripprofit.TripProfitPlugin;
+import com.tripprofit.export.ExportAction;
 import com.tripprofit.export.ExportService;
 import com.tripprofit.history.SessionHistory;
 import com.tripprofit.model.ProfitResult;
@@ -51,6 +52,18 @@ public class TripProfitPanel extends PluginPanel
 	private static final Color END_HOVER = new Color(0xB8, 0x35, 0x35);
 	private static final Color MUTED = ResultsView.MUTED;
 
+	// Fixed CSS width makes the HTML label wrap inside the narrow side panel
+	private static final String START_NOTICE = "<html><body style='width: 160px'>"
+		+ "<b>Before you start</b><br>"
+		+ "- 'Check' charged weapons (trident, sang, shadow, blowpipe...) so their charges are known<br>"
+		+ "- Open or 'Check' your looting bag so its contents are counted"
+		+ "</body></html>";
+	private static final String END_NOTICE = "<html><body style='width: 160px'>"
+		+ "<b>Before you end</b><br>"
+		+ "- 'Check' charged weapons again so charge usage is accurate<br>"
+		+ "- Open or 'Check' your looting bag if you added loot to it"
+		+ "</body></html>";
+
 	private final TripProfitPlugin plugin;
 	private final TripProfitConfig config;
 	private final SessionHistory history;
@@ -64,6 +77,8 @@ public class TripProfitPanel extends PluginPanel
 	private final JPanel sessionCard = new JPanel(new GridBagLayout());
 	private final JLabel statusDot = new JLabel("●");
 	private final JLabel statusLabel = new JLabel();
+	/** Reminder under Start/End: what to check before starting, or before ending. */
+	private final JLabel noticeLabel = new JLabel();
 	private final JButton startButton = new JButton("Start Trip");
 	private final JButton endButton = new JButton("End Trip");
 	private final ResultsView liveView;
@@ -171,6 +186,17 @@ public class TripProfitPanel extends PluginPanel
 		c.gridy++;
 		c.insets = new Insets(4, 0, 0, 0);
 		sessionCard.add(endButton, c);
+		c.gridy++;
+
+		noticeLabel.setFont(FontManager.getRunescapeSmallFont());
+		noticeLabel.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
+		noticeLabel.setOpaque(true);
+		noticeLabel.setBackground(ColorScheme.DARKER_GRAY_COLOR);
+		noticeLabel.setBorder(BorderFactory.createCompoundBorder(
+			BorderFactory.createMatteBorder(0, 3, 0, 0, Formats.GOLD),
+			new EmptyBorder(5, 7, 5, 6)));
+		c.insets = new Insets(6, 0, 0, 0);
+		sessionCard.add(noticeLabel, c);
 		c.gridy++;
 
 		c.insets = new Insets(10, 0, 0, 0);
@@ -283,21 +309,9 @@ public class TripProfitPanel extends PluginPanel
 	private final class PanelActions implements HistoryPanel.Actions
 	{
 		@Override
-		public void exportCsv(SessionRecord record)
+		public void export(SessionRecord record, ExportAction action)
 		{
-			exportService.exportCsv(TripProfitPanel.this, record, TripProfitPanel.this::showMessage);
-		}
-
-		@Override
-		public void copyDiscord(SessionRecord record)
-		{
-			exportService.copyDiscord(record, TripProfitPanel.this::showMessage);
-		}
-
-		@Override
-		public void copyImage(SessionRecord record)
-		{
-			exportService.copyImage(record, TripProfitPanel.this::showMessage);
+			exportService.export(TripProfitPanel.this, record, action, TripProfitPanel.this::showMessage);
 		}
 
 		@Override
@@ -363,6 +377,16 @@ public class TripProfitPanel extends PluginPanel
 		}
 		startButton.setEnabled(true);
 		endButton.setEnabled(active);
+		setNotice(active ? END_NOTICE : START_NOTICE);
+	}
+
+	/** Only touch the label when the text changes; updateStatus runs every second while active. */
+	private void setNotice(String html)
+	{
+		if (!html.equals(noticeLabel.getText()))
+		{
+			noticeLabel.setText(html);
+		}
 	}
 
 	// ------------------------------------------------------------------ helpers

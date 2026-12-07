@@ -1,0 +1,108 @@
+package com.tripprofit.export;
+
+import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.tripprofit.Formats;
+import com.tripprofit.model.ChargeUsage;
+import com.tripprofit.model.ItemDelta;
+import com.tripprofit.model.ProfitResult;
+import com.tripprofit.model.SessionRecord;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.List;
+
+/**
+ * Pretty-printed JSON of one session, for scripts, spreadsheets with JSON import, or your own
+ * tools. Built explicitly (not by serializing the model classes) so the format is stable and
+ * self-describing even if the plugin's internal classes change.
+ *
+ * <p>Shape:</p>
+ * <pre>
+ * { "account", "start", "end" (ISO-8601 with offset), "durationSeconds", "duration",
+ *   "totals": { geGained, geUsed, haGained, haUsed, geChargeCost, haChargeCost, netGe, netHa, netGePerHour },
+ *   "gained": [ item... ], "used": [ item... ], "charges": [ charge... ] }
+ * item   = { itemId, name, quantity, unit (null for plain items), geEach, haEach, geTotal, haTotal }
+ * charge = { itemId, name, startCharges, endCharges, used, valued, geTotal, haTotal, note }
+ * </pre>
+ * All values are positive from the row's point of view; "used" rows cost their totals.
+ */
+public final class JsonExporter
+{
+	private JsonExporter()
+	{
+	}
+
+	/**
+	 * @param gson RuneLite's injected Gson; a pretty-printing copy is derived from it
+	 */
+	public static String toJson(SessionRecord record, ZoneId zone, Gson gson)
+	{
+		final ProfitResult r = record.getResult();
+		final JsonObject root = new JsonObject();
+		root.addProperty("account", record.getAccount());
+		root.addProperty("start", Instant.ofEpochMilli(r.getStartTime()).atZone(zone).toOffsetDateTime().toString());
+		root.addProperty("end", Instant.ofEpochMilli(r.getEndTime()).atZone(zone).toOffsetDateTime().toString());
+		root.addProperty("durationSeconds", r.getDurationMillis() / 1000);
+		root.addProperty("duration", Formats.duration(r.getDurationMillis()));
+
+		final JsonObject totals = new JsonObject();
+		totals.addProperty("geGained", r.getGeGained());
+		totals.addProperty("geUsed", r.getGeUsed());
+		totals.addProperty("haGained", r.getHaGained());
+		totals.addProperty("haUsed", r.getHaUsed());
+		totals.addProperty("geChargeCost", r.getGeChargeCost());
+		totals.addProperty("haChargeCost", r.getHaChargeCost());
+		totals.addProperty("netGe", r.getNetGe());
+		totals.addProperty("netHa", r.getNetHa());
+		totals.addProperty("netGePerHour", r.getNetGePerHour());
+		root.add("totals", totals);
+
+		root.add("gained", items(r.getGained()));
+		root.add("used", items(r.getUsed()));
+
+		final JsonArray charges = new JsonArray();
+		for (ChargeUsage c : r.getCharges())
+		{
+			final JsonObject o = new JsonObject();
+			o.addProperty("itemId", c.getItemId());
+			o.addProperty("name", c.getName());
+			o.addProperty("startCharges", c.getStartCharges() >= 0 ? c.getStartCharges() : null);
+			o.addProperty("endCharges", c.getEndCharges() >= 0 ? c.getEndCharges() : null);
+			o.addProperty("used", c.getUsed());
+			o.addProperty("valued", c.isValued());
+			o.addProperty("geTotal", c.getGeValue());
+			o.addProperty("haTotal", c.getHaValue());
+			o.addProperty("note", c.getNote());
+			charges.add(o);
+		}
+		root.add("charges", charges);
+
+		return gson.newBuilder().setPrettyPrinting().serializeNulls().create().toJson(root);
+	}
+
+	private static JsonArray items(List<ItemDelta> rows)
+	{
+		final JsonArray arr = new JsonArray();
+		for (ItemDelta d : rows)
+		{
+			final JsonObject o = new JsonObject();
+			o.addProperty("itemId", d.getItemId());
+			o.addProperty("name", d.getName());
+			o.addProperty("quantity", d.getQuantity());
+			o.addProperty("unit", d.getUnit());
+			o.addProperty("geEach", each(d.getGeValue(), d.getQuantity()));
+			o.addProperty("haEach", each(d.getHaValue(), d.getQuantity()));
+			o.addProperty("geTotal", d.getGeValue());
+			o.addProperty("haTotal", d.getHaValue());
+			arr.add(o);
+		}
+		return arr;
+	}
+
+	/** Unit price; for dose/charge groups the average per dose/charge. */
+	private static long each(long total, long qty)
+	{
+		return qty == 0 ? 0 : Math.round((double) total / qty);
+	}
+}

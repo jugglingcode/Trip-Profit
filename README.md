@@ -56,13 +56,19 @@ History is stored **globally** (shared across accounts; each entry records the a
 
 ## Export
 
-Every result (live or from history) has a **CSV / Discord / Image** button row:
+Every finished session (the one you just ended, or any session in History) has two button rows. In History, the same options are on the right-click menu.
 
-| Button | What it does |
-|---|---|
-| **CSV** | Saves a spreadsheet. Metadata, one row per changed item (`Type, Item, Quantity Change, Unit, GE Price, HA Price, Total GE, Total HA`), then totals. Used items and charges are negative, so `SUM(Total GE)` equals net profit. |
-| **Discord** | Copies a compact message. Totals + top 5 gained/used go in ` ```diff ` blocks (green `+` / red `-`). Always under Discord's 2,000 character limit. |
-| **Image** | Copies a dark summary card (net profit, GP/hr, totals, top gained/used with icons) to the clipboard, ready to paste. |
+| | CSV | JSON | Image | Discord |
+|---|---|---|---|---|
+| **Save to file** | ✓ | ✓ | ✓ (PNG) | |
+| **Copy to clipboard** | ✓ | ✓ | ✓ | ✓ |
+
+- **CSV**: metadata, one row per changed item (`Type, Item, Quantity Change, Unit, GE Price, HA Price, Total GE, Total HA`), then totals. Used items and charges are negative, so `SUM(Total GE)` equals net profit. Copying it lets you paste straight into Excel or Google Sheets.
+- **JSON**: account, ISO-8601 start/end, duration, totals, and `gained` / `used` / `charges` arrays with per-item prices. Handy for scripts or your own tools.
+- **Image**: a dark summary card (net profit, GP/hr, totals, top gained/used with icons), ready to paste or share.
+- **Discord**: a compact message; totals and the top 5 gained/used go in ` ```diff ` blocks (green `+` / red `-`). Always under Discord's 2,000-character limit.
+
+Files are saved through RuneLite's file chooser, only where you pick.
 
 ---
 

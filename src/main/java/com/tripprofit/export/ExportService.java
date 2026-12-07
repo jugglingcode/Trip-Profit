@@ -1,5 +1,6 @@
 package com.tripprofit.export;
 
+import com.google.gson.Gson;
 import com.tripprofit.model.SessionRecord;
 import java.awt.Component;
 import java.awt.Image;
@@ -11,6 +12,7 @@ import java.awt.datatransfer.Transferable;
 import java.awt.datatransfer.UnsupportedFlavorException;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -21,6 +23,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import javax.imageio.ImageIO;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import javax.swing.JOptionPane;
@@ -33,12 +37,12 @@ import net.runelite.client.util.AsyncBufferedImage;
 import net.runelite.client.util.Filepath;
 
 /**
- * The three export actions. Called on the EDT; each reports back through {@link Feedback}
- * so the panel can show "Copied to clipboard" etc. in its status line.
+ * Carries out every {@link ExportAction}. Called on the EDT; each action reports back through
+ * {@link Feedback} so the panel can show "Copied to clipboard" etc. in its status line.
  *
  * <p>File access goes through RuneLite's {@link Filepath} (required for Plugin Hub plugins):
- * the CSV location comes from a {@link Filepath.Chooser}, so the plugin can only write where
- * the user explicitly chose to save.</p>
+ * save locations come from a {@link Filepath.Chooser}, so the plugin only ever writes where the
+ * user explicitly chose to save.</p>
  */
 @Slf4j
 @Singleton
@@ -49,96 +53,166 @@ public class ExportService
 		void show(String message, boolean error);
 	}
 
+	/** Writes the chosen file. */
+	private interface ContentWriter
+	{
+		void write(Filepath file) throws IOException;
+	}
+
 	/** How long to wait for item icons before drawing the image anyway. */
 	private static final int ICON_TIMEOUT_MS = 2000;
 	private static final DateTimeFormatter FILE_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmm");
 
 	private final ItemManager itemManager;
-	/** Folder of the last export, so the next save dialog opens there. */
+	private final Gson gson;
+	/** Folder of the last save, so the next save dialog opens there. */
 	private Filepath lastDirectory;
 
 	@Inject
-	ExportService(ItemManager itemManager)
+	ExportService(ItemManager itemManager, Gson gson)
 	{
 		this.itemManager = itemManager;
+		this.gson = gson;
 	}
 
-	// ------------------------------------------------------------------ CSV
-
-	public void exportCsv(Component parent, SessionRecord record, Feedback feedback)
+	public void export(Component parent, SessionRecord record, ExportAction action, Feedback feedback)
 	{
-		final Filepath.Chooser chooser = new Filepath.Chooser() // choosers are single-use
+		final ZoneId zone = ZoneId.systemDefault();
+		switch (action)
+		{
+			case SAVE_CSV:
+				// UTF-8 with a BOM so Excel doesn't mangle any non-ASCII names
+				saveFile(parent, record, "CSV spreadsheet (*.csv)", "csv", feedback,
+					file -> file.write("﻿" + CsvExporter.toCsv(record, zone)));
+				break;
+			case SAVE_JSON:
+				saveFile(parent, record, "JSON file (*.json)", "json", feedback,
+					file -> file.write(JsonExporter.toJson(record, zone, gson)));
+				break;
+			case SAVE_IMAGE:
+				saveImage(parent, record, feedback);
+				break;
+			case COPY_CSV:
+				copyText(CsvExporter.toCsv(record, zone), "CSV copied. Paste it into Excel or Google Sheets.", feedback);
+				break;
+			case COPY_JSON:
+				copyText(JsonExporter.toJson(record, zone, gson), "JSON copied to the clipboard.", feedback);
+				break;
+			case COPY_IMAGE:
+				renderImage(record, feedback, image ->
+				{
+					if (setClipboard(new ImageTransferable(image)))
+					{
+						feedback.show("Image copied. Paste it into Discord, Twitter, etc.", false);
+					}
+					else
+					{
+						feedback.show("Clipboard is busy, try again.", true);
+					}
+				});
+				break;
+			case COPY_DISCORD:
+				copyText(DiscordFormatter.format(record, zone), "Discord message copied. Paste it into any channel.", feedback);
+				break;
+		}
+	}
+
+	// ------------------------------------------------------------------ files
+
+	/**
+	 * Ask where to save (always a fresh, single-use chooser) and confirm overwriting.
+	 *
+	 * @return the chosen file, or null if the user cancelled
+	 */
+	private Filepath chooseFile(Component parent, SessionRecord record, String filterName, String extension)
+	{
+		final Filepath.Chooser chooser = new Filepath.Chooser()
 			.setIsSave()
 			.setAcceptsFiles()
-			.setDialogTitle("Export session to CSV")
-			.addExtensionFilter("CSV spreadsheet (*.csv)", "csv")
-			.setDefaultExtension("csv");
+			.setDialogTitle("Save Trip Profit session")
+			.addExtensionFilter(filterName, extension)
+			.setDefaultExtension(extension);
 		if (lastDirectory != null)
 		{
 			chooser.setCurrentDirectory(lastDirectory); // must come before setFileName
 		}
-		chooser.setFileName(defaultFileName(record));
+		chooser.setFileName(defaultFileName(record, extension));
 
 		final List<Filepath> selected = chooser.showDialog(parent);
 		if (selected == null || selected.isEmpty())
 		{
-			return; // cancelled
+			return null;
 		}
 
 		final Filepath file = selected.get(0);
 		if (file.exists() && JOptionPane.showConfirmDialog(parent, file.getFileName() + " already exists. Replace it?",
-			"Export CSV", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.YES_OPTION)
+			"Trip Profit", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.YES_OPTION)
 		{
-			return;
+			return null;
 		}
 		if (!file.isRoot())
 		{
 			lastDirectory = file.getParent();
 		}
+		return file;
+	}
 
+	private void saveFile(Component parent, SessionRecord record, String filterName, String extension,
+		Feedback feedback, ContentWriter writer)
+	{
+		final Filepath file = chooseFile(parent, record, filterName, extension);
+		if (file != null)
+		{
+			write(file, writer, feedback);
+		}
+	}
+
+	private void saveImage(Component parent, SessionRecord record, Feedback feedback)
+	{
+		// Pick the file first, then render (rendering may wait briefly for item icons)
+		final Filepath file = chooseFile(parent, record, "PNG image (*.png)", "png");
+		if (file == null)
+		{
+			return;
+		}
+		renderImage(record, feedback, image -> write(file, f ->
+		{
+			try (OutputStream out = f.openOutputStream())
+			{
+				ImageIO.write(image, "png", out);
+			}
+		}, feedback));
+	}
+
+	private void write(Filepath file, ContentWriter writer, Feedback feedback)
+	{
 		try
 		{
-			// Filepath.write(String) writes UTF-8; the BOM makes Excel read it as UTF-8 too
-			file.write("\uFEFF" + CsvExporter.toCsv(record, ZoneId.systemDefault()));
-			log.debug("Exported session {} to {}", record.getId(), file);
+			writer.write(file);
+			log.debug("Saved {}", file);
 			feedback.show("Saved " + file.getFileName(), false);
 		}
 		catch (IOException e)
 		{
-			log.warn("CSV export failed", e);
-			feedback.show("Couldn't save CSV: " + e.getMessage(), true);
+			log.warn("Export to {} failed", file, e);
+			feedback.show("Couldn't save " + file.getFileName() + ": " + e.getMessage(), true);
 		}
 	}
 
-	private static String defaultFileName(SessionRecord record)
+	private static String defaultFileName(SessionRecord record, String extension)
 	{
 		final String account = record.getAccount() == null ? "" : record.getAccount().replaceAll("[^A-Za-z0-9_-]+", "_");
 		final String time = FILE_TIME.format(Instant.ofEpochMilli(record.getEndTime()).atZone(ZoneId.systemDefault()));
-		return "trip-profit-" + (account.isEmpty() ? "" : account + "-") + time + ".csv";
+		return "trip-profit-" + (account.isEmpty() ? "" : account + "-") + time + "." + extension;
 	}
 
-	// ------------------------------------------------------------------ Discord
-
-	public void copyDiscord(SessionRecord record, Feedback feedback)
-	{
-		final String text = DiscordFormatter.format(record, ZoneId.systemDefault());
-		if (setClipboard(new StringSelection(text)))
-		{
-			feedback.show("Discord message copied. Paste it into any channel.", false);
-		}
-		else
-		{
-			feedback.show("Clipboard is busy, try again.", true);
-		}
-	}
-
-	// ------------------------------------------------------------------ Image
+	// ------------------------------------------------------------------ image
 
 	/**
-	 * Draw the summary card and put it on the clipboard. Item icons load asynchronously
-	 * in RuneLite, so this waits for them (up to {@link #ICON_TIMEOUT_MS}) before drawing.
+	 * Draw the summary card, then hand it to {@code onReady} on the EDT. Item icons load
+	 * asynchronously in RuneLite, so this waits for them (up to {@link #ICON_TIMEOUT_MS}) first.
 	 */
-	public void copyImage(SessionRecord record, Feedback feedback)
+	private void renderImage(SessionRecord record, Feedback feedback, Consumer<BufferedImage> onReady)
 	{
 		final Set<Integer> ids = new LinkedHashSet<>();
 		TopItems.topGained(record.getResult(), 5).forEach(l -> ids.add(l.getItemId()));
@@ -155,7 +229,8 @@ public class ExportService
 		{
 			if (done.compareAndSet(false, true))
 			{
-				SwingUtilities.invokeLater(() -> paintAndCopy(record, icons, feedback));
+				SwingUtilities.invokeLater(() -> onReady.accept(ImageRenderer.paint(record, icons::get,
+					ZoneId.systemDefault(), FontManager.getRunescapeFont(), FontManager.getRunescapeBoldFont())));
 			}
 		};
 
@@ -183,21 +258,19 @@ public class ExportService
 		timeout.start();
 	}
 
-	private void paintAndCopy(SessionRecord record, Map<Integer, AsyncBufferedImage> icons, Feedback feedback)
+	// ------------------------------------------------------------------ clipboard
+
+	private static void copyText(String text, String successMessage, Feedback feedback)
 	{
-		final BufferedImage image = ImageRenderer.paint(record, icons::get, ZoneId.systemDefault(),
-			FontManager.getRunescapeFont(), FontManager.getRunescapeBoldFont());
-		if (setClipboard(new ImageTransferable(image)))
+		if (setClipboard(new StringSelection(text)))
 		{
-			feedback.show("Image copied. Paste it into Discord, Twitter, etc.", false);
+			feedback.show(successMessage, false);
 		}
 		else
 		{
 			feedback.show("Clipboard is busy, try again.", true);
 		}
 	}
-
-	// ------------------------------------------------------------------ clipboard
 
 	private static boolean setClipboard(Transferable contents)
 	{

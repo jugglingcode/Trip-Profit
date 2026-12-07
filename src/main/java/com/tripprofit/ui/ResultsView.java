@@ -2,6 +2,7 @@ package com.tripprofit.ui;
 
 import com.tripprofit.Formats;
 import com.tripprofit.TripProfitConfig;
+import com.tripprofit.export.ExportAction;
 import com.tripprofit.model.ChargeUsage;
 import com.tripprofit.model.ItemDelta;
 import com.tripprofit.model.ProfitResult;
@@ -41,11 +42,7 @@ class ResultsView extends JPanel
 	/** What the export buttons do; implemented by the panel. */
 	interface Actions
 	{
-		void exportCsv(SessionRecord record);
-
-		void copyDiscord(SessionRecord record);
-
-		void copyImage(SessionRecord record);
+		void export(SessionRecord record, ExportAction action);
 	}
 
 	private final ItemManager itemManager;
@@ -147,14 +144,39 @@ class ResultsView extends JPanel
 
 	// ------------------------------------------------------------------ export row
 
+	/** Two labelled button rows: "Save to file" (CSV, JSON, Image) and "Copy to clipboard" (+ Discord). */
 	private JPanel buildExportRow()
 	{
-		final JPanel row = new JPanel(new GridLayout(1, 3, 4, 0));
-		row.setOpaque(false);
-		row.add(smallButton("CSV", "Save this session as a CSV spreadsheet", () -> actions.exportCsv(record)));
-		row.add(smallButton("Discord", "Copy a formatted Discord message", () -> actions.copyDiscord(record)));
-		row.add(smallButton("Image", "Copy a summary image to the clipboard", () -> actions.copyImage(record)));
-		return row;
+		final JPanel p = new JPanel(new GridBagLayout());
+		p.setOpaque(false);
+		final GridBagConstraints c = column();
+		p.add(exportGroup("Save to file", true), c);
+		c.gridy++;
+		c.insets = new Insets(4, 0, 0, 0);
+		p.add(exportGroup("Copy to clipboard", false), c);
+		return p;
+	}
+
+	private JPanel exportGroup(String title, boolean save)
+	{
+		final JPanel group = new JPanel(new BorderLayout(0, 2));
+		group.setOpaque(false);
+		final JLabel label = new JLabel(title);
+		label.setFont(FontManager.getRunescapeSmallFont());
+		label.setForeground(MUTED);
+		group.add(label, BorderLayout.NORTH);
+
+		final JPanel buttons = new JPanel(new GridLayout(1, 0, 4, 0));
+		buttons.setOpaque(false);
+		for (ExportAction action : ExportAction.values())
+		{
+			if (action.isSave() == save)
+			{
+				buttons.add(smallButton(action.getShortLabel(), action.getTooltip(), () -> actions.export(record, action)));
+			}
+		}
+		group.add(buttons, BorderLayout.CENTER);
+		return group;
 	}
 
 	static JButton smallButton(String text, String tooltip, Runnable onClick)

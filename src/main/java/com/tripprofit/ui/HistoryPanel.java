@@ -2,6 +2,7 @@ package com.tripprofit.ui;
 
 import com.tripprofit.Formats;
 import com.tripprofit.TripProfitConfig;
+import com.tripprofit.export.ExportAction;
 import com.tripprofit.model.SessionRecord;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -137,7 +138,7 @@ class HistoryPanel extends JPanel
 		p.setBackground(ColorScheme.DARKER_GRAY_COLOR);
 		p.setBorder(new EmptyBorder(6, 8, 6, 8));
 		p.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-		p.setToolTipText("Click to open · right-click to export or delete");
+		p.setToolTipText("Click to open · right-click to save, copy or delete");
 
 		final GridBagConstraints c = ResultsView.column();
 		final ZoneId zone = ZoneId.systemDefault();
@@ -159,9 +160,15 @@ class HistoryPanel extends JPanel
 
 		final JPopupMenu menu = new JPopupMenu();
 		menu.add(menuItem("Open", () -> open(r)));
-		menu.add(menuItem("Export CSV", () -> actions.exportCsv(r)));
-		menu.add(menuItem("Copy Discord", () -> actions.copyDiscord(r)));
-		menu.add(menuItem("Copy Image", () -> actions.copyImage(r)));
+		menu.addSeparator();
+		for (ExportAction action : ExportAction.values())
+		{
+			if (action == ExportAction.COPY_CSV)
+			{
+				menu.addSeparator(); // save actions above, copy actions below
+			}
+			menu.add(menuItem(action.getMenuLabel(), () -> actions.export(r, action)));
+		}
 		menu.addSeparator();
 		menu.add(menuItem("Delete", () -> actions.delete(r)));
 
