@@ -7,8 +7,10 @@ import com.tripprofit.model.SessionRecord;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Cursor;
+import java.awt.FlowLayout;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
+import java.awt.GridLayout;
 import java.awt.Insets;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
@@ -16,7 +18,12 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
+import javax.swing.BorderFactory;
+import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JLabel;
 import javax.swing.JMenuItem;
 import javax.swing.JPanel;
@@ -29,7 +36,9 @@ import net.runelite.client.ui.FontManager;
 
 /**
  * The History tab: a list of finished sessions, and the detail view for one of them.
- * Click an entry to open it; right-click for export/delete. EDT only.
+ * Click an entry to open it; right-click to save, copy or delete it. "Select" switches to
+ * selection mode, where entries get checkboxes and the chosen sessions can be saved or copied
+ * together as one CSV or JSON. EDT only.
  */
 class HistoryPanel extends JPanel
 {
@@ -38,7 +47,14 @@ class HistoryPanel extends JPanel
 		void delete(SessionRecord record);
 
 		void clearAll();
+
+		/** Export several sessions as one file / clipboard text (CSV or JSON). */
+		void exportMany(List<SessionRecord> records, ExportAction action);
 	}
+
+	/** The batch exports offered in selection mode. */
+	private static final ExportAction[] BATCH_SAVE = {ExportAction.SAVE_CSV, ExportAction.SAVE_JSON};
+	private static final ExportAction[] BATCH_COPY = {ExportAction.COPY_CSV, ExportAction.COPY_JSON};
 
 	private static final DateTimeFormatter WHEN = DateTimeFormatter.ofPattern("EEE d MMM, HH:mm");
 
@@ -47,6 +63,9 @@ class HistoryPanel extends JPanel
 
 	private List<SessionRecord> records = new ArrayList<>();
 	private SessionRecord open;
+	/** Selection mode: clicking an entry ticks it instead of opening it. */
+	private boolean selecting;
+	private final Set<String> selectedIds = new LinkedHashSet<>();
 
 	HistoryPanel(ItemManager itemManager, TripProfitConfig config, Actions actions)
 	{
@@ -60,6 +79,12 @@ class HistoryPanel extends JPanel
 	void setRecords(List<SessionRecord> records)
 	{
 		this.records = records;
+		// Drop selections for sessions that no longer exist (deleted / trimmed)
+		selectedIds.removeIf(id -> records.stream().noneMatch(r -> r.getId().equals(id)));
+		if (records.isEmpty())
+		{
+			selecting = false;
+		}
 		if (open != null && records.stream().noneMatch(r -> r.getId().equals(open.getId())))
 		{
 			open = null; // the open session was deleted
@@ -109,10 +134,28 @@ class HistoryPanel extends JPanel
 		header.add(title, BorderLayout.WEST);
 		if (!records.isEmpty())
 		{
-			header.add(link("Clear all", Formats.LOSS, actions::clearAll), BorderLayout.EAST);
+			final JPanel links = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+			links.setOpaque(false);
+			if (selecting)
+			{
+				links.add(link("Done", Formats.GOLD, () -> setSelecting(false)));
+			}
+			else
+			{
+				links.add(link("Select", Formats.GOLD, () -> setSelecting(true)));
+				links.add(link("Clear all", Formats.LOSS, actions::clearAll));
+			}
+			header.add(links, BorderLayout.EAST);
 		}
 		add(header, c);
 		c.gridy++;
+
+		if (selecting && !records.isEmpty())
+		{
+			c.insets = new Insets(6, 0, 0, 0);
+			add(selectionBar(), c);
+			c.gridy++;
+		}
 
 		if (records.isEmpty())
 		{
@@ -134,19 +177,49 @@ class HistoryPanel extends JPanel
 
 	private JPanel entry(SessionRecord r)
 	{
-		final JPanel p = new JPanel(new GridBagLayout());
+		final boolean ticked = selectedIds.contains(r.getId());
+		final JPanel p = new JPanel(new BorderLayout(6, 0));
 		p.setBackground(ColorScheme.DARKER_GRAY_COLOR);
-		p.setBorder(new EmptyBorder(6, 8, 6, 8));
+		// A gold edge marks selected sessions
+		p.setBorder(BorderFactory.createCompoundBorder(
+			BorderFactory.createMatteBorder(0, 3, 0, 0, ticked ? Formats.GOLD : ColorScheme.DARKER_GRAY_COLOR),
+			new EmptyBorder(6, 5, 6, 8)));
 		p.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-		p.setToolTipText("Click to open · right-click to save, copy or delete");
+		p.setToolTipText(selecting
+			? "Click to select or unselect"
+			: "Click to open · right-click to save, copy or delete");
+
+		if (selecting)
+		{
+			final JCheckBox box = new JCheckBox();
+			box.setOpaque(false);
+			box.setFocusable(false);
+			box.setSelected(ticked);
+			box.addActionListener(e -> toggle(r));
+			p.add(box, BorderLayout.WEST);
+		}
+
+		final JPanel content = new JPanel(new GridBagLayout());
+		content.setOpaque(false);
+		p.add(content, BorderLayout.CENTER);
 
 		final GridBagConstraints c = ResultsView.column();
 		final ZoneId zone = ZoneId.systemDefault();
 
-		p.add(pair(WHEN.format(Instant.ofEpochMilli(r.getStartTime()).atZone(zone)), Color.WHITE,
+		if (r.hasName())
+		{
+			final JLabel name = new JLabel(r.getName());
+			name.setFont(FontManager.getRunescapeBoldFont());
+			name.setForeground(Color.WHITE);
+			content.add(name, c);
+			c.gridy++;
+		}
+		// With a name, the date drops to the muted secondary colour
+		content.add(pair(WHEN.format(Instant.ofEpochMilli(r.getStartTime()).atZone(zone)),
+			r.hasName() ? ResultsView.MUTED : Color.WHITE,
 			Formats.duration(r.getDurationMillis()), ResultsView.MUTED), c);
 		c.gridy++;
-		p.add(pair(r.getAccount() == null ? "" : r.getAccount(), ResultsView.MUTED,
+		content.add(pair(r.getAccount() == null ? "" : r.getAccount(), ResultsView.MUTED,
 			Formats.signedGp(r.getNetGe()) + " GE", Formats.colorFor(r.getNetGe())), c);
 		c.gridy++;
 		if (r.getTopCosts() != null && !r.getTopCosts().isEmpty())
@@ -155,11 +228,12 @@ class HistoryPanel extends JPanel
 			top.setFont(FontManager.getRunescapeSmallFont());
 			top.setForeground(ResultsView.MUTED);
 			c.insets = new Insets(2, 0, 0, 0);
-			p.add(top, c);
+			content.add(top, c);
 		}
 
 		final JPopupMenu menu = new JPopupMenu();
 		menu.add(menuItem("Open", () -> open(r)));
+		menu.add(menuItem(r.hasName() ? "Rename..." : "Name...", () -> actions.rename(r)));
 		menu.addSeparator();
 		for (ExportAction action : ExportAction.values())
 		{
@@ -179,7 +253,14 @@ class HistoryPanel extends JPanel
 			{
 				if (SwingUtilities.isLeftMouseButton(e))
 				{
-					open(r);
+					if (selecting)
+					{
+						toggle(r);
+					}
+					else
+					{
+						open(r);
+					}
 				}
 			}
 
@@ -217,6 +298,103 @@ class HistoryPanel extends JPanel
 			}
 		});
 		return p;
+	}
+
+	// ------------------------------------------------------------------ selection
+
+	private void setSelecting(boolean on)
+	{
+		selecting = on;
+		if (!on)
+		{
+			selectedIds.clear();
+		}
+		render();
+	}
+
+	private void toggle(SessionRecord r)
+	{
+		if (!selectedIds.remove(r.getId()))
+		{
+			selectedIds.add(r.getId());
+		}
+		render();
+	}
+
+	/** Selected sessions, in list order (newest first); exports re-sort them oldest first. */
+	private List<SessionRecord> selectedRecords()
+	{
+		final List<SessionRecord> out = new ArrayList<>();
+		for (SessionRecord r : records)
+		{
+			if (selectedIds.contains(r.getId()))
+			{
+				out.add(r);
+			}
+		}
+		return out;
+	}
+
+	/** "3 of 12 selected · All · None", then Save / Copy rows for CSV and JSON. */
+	private JPanel selectionBar()
+	{
+		final JPanel bar = new JPanel(new GridBagLayout());
+		bar.setBackground(ColorScheme.DARKER_GRAY_COLOR);
+		bar.setBorder(new EmptyBorder(6, 8, 7, 8));
+		final GridBagConstraints c = ResultsView.column();
+
+		final JPanel top = new JPanel(new BorderLayout());
+		top.setOpaque(false);
+		final JLabel count = new JLabel(selectedIds.size() + " of " + records.size() + " selected");
+		count.setFont(FontManager.getRunescapeSmallFont());
+		count.setForeground(Color.WHITE);
+		top.add(count, BorderLayout.WEST);
+		final JPanel quick = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+		quick.setOpaque(false);
+		quick.add(link("All", Formats.GOLD, () ->
+		{
+			records.forEach(r -> selectedIds.add(r.getId()));
+			render();
+		}));
+		quick.add(link("None", Formats.GOLD, () ->
+		{
+			selectedIds.clear();
+			render();
+		}));
+		top.add(quick, BorderLayout.EAST);
+		bar.add(top, c);
+		c.gridy++;
+
+		c.insets = new Insets(6, 0, 0, 0);
+		bar.add(batchRow("Save selected to one file", BATCH_SAVE), c);
+		c.gridy++;
+		c.insets = new Insets(4, 0, 0, 0);
+		bar.add(batchRow("Copy selected to clipboard", BATCH_COPY), c);
+		return bar;
+	}
+
+	private JPanel batchRow(String title, ExportAction[] batchActions)
+	{
+		final JPanel row = new JPanel(new BorderLayout(0, 2));
+		row.setOpaque(false);
+		final JLabel label = new JLabel(title);
+		label.setFont(FontManager.getRunescapeSmallFont());
+		label.setForeground(ResultsView.MUTED);
+		row.add(label, BorderLayout.NORTH);
+
+		final JPanel buttons = new JPanel(new GridLayout(1, 0, 4, 0));
+		buttons.setOpaque(false);
+		for (ExportAction action : batchActions)
+		{
+			final String tip = (action.isSave() ? "Save the selected sessions as one " : "Copy the selected sessions as ")
+				+ action.getShortLabel() + (action.isSave() ? " file" : " text");
+			final JButton b = ResultsView.smallButton(action.getShortLabel(), tip,
+				() -> actions.exportMany(selectedRecords(), action));
+			b.setEnabled(!selectedIds.isEmpty());
+			buttons.add(b);
+		}
+		row.add(buttons, BorderLayout.CENTER);
+		return row;
 	}
 
 	// ------------------------------------------------------------------ detail

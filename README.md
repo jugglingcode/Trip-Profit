@@ -47,7 +47,9 @@ Items with no known recipe still report charge usage, just without a gp value.
 Finished sessions show up in the **History** tab, newest first.
 
 - Click a session to reopen the full breakdown
-- Right-click for export or delete
+- **Name / rename** a session with the *Name it* / *Rename* link above its breakdown (also on the Session tab after ending a trip), or *Rename...* in the right-click menu. Names show in the list and in every export (CSV, JSON, Discord, image, file names). Leave it empty to clear the name.
+- Right-click to save, copy or delete it
+- *Select* adds checkboxes; tick sessions (or *All*), then save or copy them together as **one CSV or JSON**. The CSV has a Sessions table (one row per session plus a Total) and an Items table where every row carries its session number. The JSON has summed `totals` plus a `sessions` array. Sessions are listed oldest first.
 - *Clear all* wipes the list
 
 History is stored **globally** (shared across accounts; each entry records the account name) under the RuneLite config group `tripprofit`, key `sessionHistory`. It survives client restarts and syncs with your RuneLite profile. *History size* (default 30, max 50, 0 = off) caps how many are kept. Prices are frozen when a session ends, so old sessions don't change when the market moves.

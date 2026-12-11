@@ -104,6 +104,25 @@ public class SessionHistory
 		}
 	}
 
+	/**
+	 * Name or rename a session. The record objects in this list are the same ones shown in the
+	 * panel, so the new name shows everywhere once the panel re-renders.
+	 *
+	 * @param name already cleaned with {@link SessionRecord#cleanName}; null clears the name
+	 */
+	public synchronized void rename(String id, String name)
+	{
+		for (SessionRecord r : records)
+		{
+			if (r.getId().equals(id))
+			{
+				r.setName(name);
+				save();
+				return;
+			}
+		}
+	}
+
 	public synchronized void clear()
 	{
 		records.clear();

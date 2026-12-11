@@ -19,6 +19,7 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.List;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JComponent;
@@ -312,6 +313,30 @@ public class TripProfitPanel extends PluginPanel
 		public void export(SessionRecord record, ExportAction action)
 		{
 			exportService.export(TripProfitPanel.this, record, action, TripProfitPanel.this::showMessage);
+		}
+
+		@Override
+		public void exportMany(List<SessionRecord> records, ExportAction action)
+		{
+			exportService.exportMany(TripProfitPanel.this, records, action, TripProfitPanel.this::showMessage);
+		}
+
+		@Override
+		public void rename(SessionRecord record)
+		{
+			final Object input = JOptionPane.showInputDialog(TripProfitPanel.this,
+				"Name this session (leave empty to clear the name):", "Trip Profit",
+				JOptionPane.PLAIN_MESSAGE, null, null, record.hasName() ? record.getName() : "");
+			if (input == null)
+			{
+				return; // cancelled
+			}
+			final String name = SessionRecord.cleanName(input.toString());
+			record.setName(name); // also covers a session that isn't in history (history size 0)
+			history.rename(record.getId(), name);
+			liveView.render();
+			refreshHistory();
+			showMessage(name == null ? "Session name cleared." : "Session renamed.", false);
 		}
 
 		@Override

@@ -45,7 +45,7 @@ public final class DiscordFormatter
 		final ProfitResult r = record.getResult();
 		final StringBuilder sb = new StringBuilder();
 
-		sb.append("**💰 Trip Profit**");
+		sb.append("**💰 ").append(record.hasName() ? escapeMarkdown(record.getName()) : "Trip Profit").append("**");
 		if (record.getAccount() != null && !record.getAccount().isEmpty())
 		{
 			sb.append(" — ").append(record.getAccount());
@@ -88,6 +88,12 @@ public final class DiscordFormatter
 				.append('\n');
 		}
 		sb.append("```");
+	}
+
+	/** Stop characters like * _ ` in a session name from breaking the message's formatting. */
+	static String escapeMarkdown(String s)
+	{
+		return s.replaceAll("([\\\\*_`~|>#\\[\\]])", "\\\\$1");
 	}
 
 	private static void line(StringBuilder sb, char sign, String label, String value)

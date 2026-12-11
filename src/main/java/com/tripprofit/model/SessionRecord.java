@@ -27,6 +27,16 @@ public class SessionRecord
 	private ProfitResult result;
 	/** Biggest costs, e.g. "Shark 7.2K", for the history list. */
 	private List<String> topCosts = new ArrayList<>();
+	/** Optional user-given name, e.g. "Vorkath w/ new bow". Null or empty = unnamed. */
+	private String name;
+
+	/** Longest name we keep; long enough for a note, short enough for the side panel. */
+	public static final int MAX_NAME_LENGTH = 60;
+
+	public SessionRecord(String id, String account, ProfitResult result, List<String> topCosts)
+	{
+		this(id, account, result, topCosts, null);
+	}
 
 	public static SessionRecord create(String account, ProfitResult result)
 	{
@@ -36,6 +46,30 @@ public class SessionRecord
 			top.add(line.getName() + " " + Formats.gp(line.getGeValue()));
 		}
 		return new SessionRecord(UUID.randomUUID().toString(), account, result, top);
+	}
+
+	public boolean hasName()
+	{
+		return name != null && !name.isEmpty();
+	}
+
+	/**
+	 * Tidy a name typed by the user: single line, trimmed, capped at {@link #MAX_NAME_LENGTH}.
+	 *
+	 * @return the cleaned name, or null if nothing is left (which clears the name)
+	 */
+	public static String cleanName(String raw)
+	{
+		if (raw == null)
+		{
+			return null;
+		}
+		String s = raw.replaceAll("[\\r\\n\\t]+", " ").replaceAll(" {2,}", " ").trim();
+		if (s.length() > MAX_NAME_LENGTH)
+		{
+			s = s.substring(0, MAX_NAME_LENGTH).trim();
+		}
+		return s.isEmpty() ? null : s;
 	}
 
 	public long getStartTime()

@@ -82,11 +82,11 @@ public class ExportService
 		{
 			case SAVE_CSV:
 				// UTF-8 with a BOM so Excel doesn't mangle any non-ASCII names
-				saveFile(parent, record, "CSV spreadsheet (*.csv)", "csv", feedback,
-					file -> file.write("﻿" + CsvExporter.toCsv(record, zone)));
+				saveFile(parent, defaultFileName(record, "csv"), "CSV spreadsheet (*.csv)", "csv", feedback,
+					file -> file.write("\uFEFF" + CsvExporter.toCsv(record, zone)));
 				break;
 			case SAVE_JSON:
-				saveFile(parent, record, "JSON file (*.json)", "json", feedback,
+				saveFile(parent, defaultFileName(record, "json"), "JSON file (*.json)", "json", feedback,
 					file -> file.write(JsonExporter.toJson(record, zone, gson)));
 				break;
 			case SAVE_IMAGE:
@@ -117,6 +117,42 @@ public class ExportService
 		}
 	}
 
+	/**
+	 * Export several sessions at once (History multi-select). Only CSV and JSON make sense
+	 * for a batch; other actions are ignored.
+	 */
+	public void exportMany(Component parent, List<SessionRecord> records, ExportAction action, Feedback feedback)
+	{
+		if (records.isEmpty())
+		{
+			feedback.show("Select at least one session first.", true);
+			return;
+		}
+		final ZoneId zone = ZoneId.systemDefault();
+		final String name = defaultFileName(records);
+		final String count = records.size() + (records.size() == 1 ? " session" : " sessions");
+		switch (action)
+		{
+			case SAVE_CSV:
+				saveFile(parent, name + ".csv", "CSV spreadsheet (*.csv)", "csv", feedback,
+					file -> file.write("\uFEFF" + CsvExporter.toCsv(records, zone)));
+				break;
+			case SAVE_JSON:
+				saveFile(parent, name + ".json", "JSON file (*.json)", "json", feedback,
+					file -> file.write(JsonExporter.toJson(records, zone, gson)));
+				break;
+			case COPY_CSV:
+				copyText(CsvExporter.toCsv(records, zone), count + " copied as CSV.", feedback);
+				break;
+			case COPY_JSON:
+				copyText(JsonExporter.toJson(records, zone, gson), count + " copied as JSON.", feedback);
+				break;
+			default:
+				log.debug("{} is not available for multiple sessions", action);
+				break;
+		}
+	}
+
 	// ------------------------------------------------------------------ files
 
 	/**
@@ -124,7 +160,7 @@ public class ExportService
 	 *
 	 * @return the chosen file, or null if the user cancelled
 	 */
-	private Filepath chooseFile(Component parent, SessionRecord record, String filterName, String extension)
+	private Filepath chooseFile(Component parent, String fileName, String filterName, String extension)
 	{
 		final Filepath.Chooser chooser = new Filepath.Chooser()
 			.setIsSave()
@@ -136,7 +172,7 @@ public class ExportService
 		{
 			chooser.setCurrentDirectory(lastDirectory); // must come before setFileName
 		}
-		chooser.setFileName(defaultFileName(record, extension));
+		chooser.setFileName(fileName);
 
 		final List<Filepath> selected = chooser.showDialog(parent);
 		if (selected == null || selected.isEmpty())
@@ -157,10 +193,10 @@ public class ExportService
 		return file;
 	}
 
-	private void saveFile(Component parent, SessionRecord record, String filterName, String extension,
+	private void saveFile(Component parent, String fileName, String filterName, String extension,
 		Feedback feedback, ContentWriter writer)
 	{
-		final Filepath file = chooseFile(parent, record, filterName, extension);
+		final Filepath file = chooseFile(parent, fileName, filterName, extension);
 		if (file != null)
 		{
 			write(file, writer, feedback);
@@ -170,7 +206,7 @@ public class ExportService
 	private void saveImage(Component parent, SessionRecord record, Feedback feedback)
 	{
 		// Pick the file first, then render (rendering may wait briefly for item icons)
-		final Filepath file = chooseFile(parent, record, "PNG image (*.png)", "png");
+		final Filepath file = chooseFile(parent, defaultFileName(record, "png"), "PNG image (*.png)", "png");
 		if (file == null)
 		{
 			return;
@@ -199,11 +235,25 @@ public class ExportService
 		}
 	}
 
+	/** "trip-profit-5-sessions-20261207-1603", dated by the newest session's end. */
+	private static String defaultFileName(List<SessionRecord> records)
+	{
+		long newest = 0;
+		for (SessionRecord r : records)
+		{
+			newest = Math.max(newest, r.getEndTime());
+		}
+		return "trip-profit-" + records.size() + "-sessions-"
+			+ FILE_TIME.format(Instant.ofEpochMilli(newest).atZone(ZoneId.systemDefault()));
+	}
+
 	private static String defaultFileName(SessionRecord record, String extension)
 	{
-		final String account = record.getAccount() == null ? "" : record.getAccount().replaceAll("[^A-Za-z0-9_-]+", "_");
+		// Named sessions use the name in the file name, others the account
+		final String label = record.hasName() ? record.getName() : record.getAccount();
+		final String safe = label == null ? "" : label.replaceAll("[^A-Za-z0-9_-]+", "_").replaceAll("^_+|_+$", "");
 		final String time = FILE_TIME.format(Instant.ofEpochMilli(record.getEndTime()).atZone(ZoneId.systemDefault()));
-		return "trip-profit-" + (account.isEmpty() ? "" : account + "-") + time + "." + extension;
+		return "trip-profit-" + (safe.isEmpty() ? "" : safe + "-") + time + "." + extension;
 	}
 
 	// ------------------------------------------------------------------ image

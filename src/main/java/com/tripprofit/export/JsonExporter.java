@@ -19,13 +19,16 @@ import java.util.List;
  *
  * <p>Shape:</p>
  * <pre>
- * { "account", "start", "end" (ISO-8601 with offset), "durationSeconds", "duration",
+ * { "name" (null if unnamed), "account", "start", "end" (ISO-8601 with offset), "durationSeconds", "duration",
  *   "totals": { geGained, geUsed, haGained, haUsed, geChargeCost, haChargeCost, netGe, netHa, netGePerHour },
  *   "gained": [ item... ], "used": [ item... ], "charges": [ charge... ] }
  * item   = { itemId, name, quantity, unit (null for plain items), geEach, haEach, geTotal, haTotal }
  * charge = { itemId, name, startCharges, endCharges, used, valued, geTotal, haTotal, note }
  * </pre>
  * All values are positive from the row's point of view; "used" rows cost their totals.
+ *
+ * <p>Several sessions export as {@code { "sessionCount", "totals", "sessions": [ session... ] }},
+ * where each session has the single-session shape above and totals are summed across them.</p>
  */
 public final class JsonExporter
 {
@@ -38,8 +41,57 @@ public final class JsonExporter
 	 */
 	public static String toJson(SessionRecord record, ZoneId zone, Gson gson)
 	{
+		return pretty(gson).toJson(session(record, zone));
+	}
+
+	/** Several sessions, oldest first, with totals summed across all of them. */
+	public static String toJson(List<SessionRecord> records, ZoneId zone, Gson gson)
+	{
+		final List<SessionRecord> sorted = SessionSort.oldestFirst(records);
+		long geGained = 0, geUsed = 0, haGained = 0, haUsed = 0, geCharge = 0, haCharge = 0, ms = 0;
+		final JsonArray sessions = new JsonArray();
+		for (SessionRecord rec : sorted)
+		{
+			final ProfitResult r = rec.getResult();
+			geGained += r.getGeGained();
+			geUsed += r.getGeUsed();
+			haGained += r.getHaGained();
+			haUsed += r.getHaUsed();
+			geCharge += r.getGeChargeCost();
+			haCharge += r.getHaChargeCost();
+			ms += r.getDurationMillis();
+			sessions.add(session(rec, zone));
+		}
+
+		final JsonObject totals = new JsonObject();
+		totals.addProperty("durationSeconds", ms / 1000);
+		totals.addProperty("duration", Formats.duration(ms));
+		totals.addProperty("geGained", geGained);
+		totals.addProperty("geUsed", geUsed);
+		totals.addProperty("haGained", haGained);
+		totals.addProperty("haUsed", haUsed);
+		totals.addProperty("geChargeCost", geCharge);
+		totals.addProperty("haChargeCost", haCharge);
+		totals.addProperty("netGe", geGained - geUsed);
+		totals.addProperty("netHa", haGained - haUsed);
+
+		final JsonObject root = new JsonObject();
+		root.addProperty("sessionCount", sorted.size());
+		root.add("totals", totals);
+		root.add("sessions", sessions);
+		return pretty(gson).toJson(root);
+	}
+
+	private static Gson pretty(Gson gson)
+	{
+		return gson.newBuilder().setPrettyPrinting().serializeNulls().create();
+	}
+
+	private static JsonObject session(SessionRecord record, ZoneId zone)
+	{
 		final ProfitResult r = record.getResult();
 		final JsonObject root = new JsonObject();
+		root.addProperty("name", record.hasName() ? record.getName() : null);
 		root.addProperty("account", record.getAccount());
 		root.addProperty("start", Instant.ofEpochMilli(r.getStartTime()).atZone(zone).toOffsetDateTime().toString());
 		root.addProperty("end", Instant.ofEpochMilli(r.getEndTime()).atZone(zone).toOffsetDateTime().toString());
@@ -77,8 +129,7 @@ public final class JsonExporter
 			charges.add(o);
 		}
 		root.add("charges", charges);
-
-		return gson.newBuilder().setPrettyPrinting().serializeNulls().create().toJson(root);
+		return root;
 	}
 
 	private static JsonArray items(List<ItemDelta> rows)

@@ -43,6 +43,9 @@ class ResultsView extends JPanel
 	interface Actions
 	{
 		void export(SessionRecord record, ExportAction action);
+
+		/** Ask for a new name for this session (empty clears it). */
+		void rename(SessionRecord record);
 	}
 
 	private final ItemManager itemManager;
@@ -118,8 +121,15 @@ class ResultsView extends JPanel
 		{
 			final ProfitResult r = record.getResult();
 			final GridBagConstraints c = column();
+			if (!live)
+			{
+				add(buildNameRow(), c);
+				c.gridy++;
+				c.insets = new Insets(4, 0, 0, 0);
+			}
 			add(buildSummary(r), c);
 			c.gridy++;
+			c.insets = new Insets(0, 0, 0, 0);
 
 			if (!live)
 			{
@@ -140,6 +150,23 @@ class ResultsView extends JPanel
 		}
 		revalidate();
 		repaint();
+	}
+
+	// ------------------------------------------------------------------ name
+
+	/** The session's name (or "Unnamed session") with a Rename link. */
+	private JPanel buildNameRow()
+	{
+		final JPanel row = new JPanel(new BorderLayout(6, 0));
+		row.setOpaque(false);
+		final JLabel name = new JLabel(record.hasName() ? record.getName() : "Unnamed session");
+		name.setFont(record.hasName() ? FontManager.getRunescapeBoldFont() : FontManager.getRunescapeSmallFont());
+		name.setForeground(record.hasName() ? Color.WHITE : MUTED);
+		name.setToolTipText(record.hasName() ? record.getName() : null);
+		row.add(name, BorderLayout.CENTER);
+		row.add(HistoryPanel.link(record.hasName() ? "Rename" : "Name it", Formats.GOLD, () -> actions.rename(record)),
+			BorderLayout.EAST);
+		return row;
 	}
 
 	// ------------------------------------------------------------------ export row

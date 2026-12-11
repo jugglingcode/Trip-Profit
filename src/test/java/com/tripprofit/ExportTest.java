@@ -66,9 +66,10 @@ public class ExportTest
 		final String csv = CsvExporter.toCsv(rec, UTC);
 		final String[] lines = csv.split("\r\n");
 
-		assertEquals("Account,Moose", lines[1]);
-		assertEquals("Start,2025-12-02 17:00:00", lines[2]);
-		assertEquals("Duration,1:02:03", lines[4]);
+		assertEquals("Name,", lines[1]);
+		assertEquals("Account,Moose", lines[2]);
+		assertEquals("Start,2025-12-02 17:00:00", lines[3]);
+		assertEquals("Duration,1:02:03", lines[5]);
 
 		long sum = 0;
 		boolean inTable = false;
@@ -146,6 +147,81 @@ public class ExportTest
 		assertEquals(150, o.getAsJsonArray("charges").get(0).getAsJsonObject().get("used").getAsInt());
 	}
 
+	/** Same trip, an hour later and on another account, to test multi-session exports. */
+	static SessionRecord laterSample()
+	{
+		final SessionRecord s = sample();
+		final ProfitResult r = s.getResult();
+		final ProfitResult later = new ProfitResult(r.getStartTime() + 3_600_000, r.getEndTime() + 3_600_000,
+			r.getUsed(), r.getGained(), r.getCharges(), r.getGeUsed(), r.getHaUsed(), r.getGeGained(), r.getHaGained(),
+			r.getGeChargeCost(), r.getHaChargeCost());
+		return new SessionRecord("later", "Alt", later, s.getTopCosts(), "Alt run");
+	}
+
+	@Test
+	public void multiSessionCsvHasSessionsTableAndItemsTable()
+	{
+		final SessionRecord a = sample();
+		final SessionRecord b = laterSample();
+		// Passed newest first (history order); export must list oldest first
+		final String csv = CsvExporter.toCsv(Arrays.asList(b, a), UTC);
+		final String[] lines = csv.split("\r\n");
+
+		assertEquals("Trip Profit export,2 sessions", lines[0]);
+		assertEquals("Session,Name,Account,Start,End,Duration,GE Gained,GE Used,HA Gained,HA Used,Net GE,Net HA", lines[3]);
+		assertTrue(lines[4].startsWith("1,,Moose,2025-12-02 17:00:00,"));
+		assertTrue(lines[5].startsWith("2,Alt run,Alt,2025-12-02 18:00:00,"));
+		assertTrue(lines[6].startsWith("Total,,,,,2:04:06,"));
+		assertTrue(lines[6].endsWith("," + (2 * a.getNetGe()) + "," + (2 * a.getNetHa())));
+
+		// Items table: every row carries its session number; Total GE sums to the combined net
+		int itemsHeader = Arrays.asList(lines).indexOf("Session,Account,Type,Item,Quantity Change,Unit,GE Price (each),HA Price (each),Total GE,Total HA");
+		assertTrue(itemsHeader > 0);
+		long sum = 0;
+		int rows = 0;
+		for (int i = itemsHeader + 1; i < lines.length; i++)
+		{
+			final String[] f = lines[i].split(",");
+			assertEquals(10, f.length);
+			sum += Long.parseLong(f[8]);
+			rows++;
+		}
+		final int perSession = a.getResult().getUsed().size() + a.getResult().getGained().size() + a.getResult().getCharges().size();
+		assertEquals(2 * perSession, rows);
+		assertEquals(2 * a.getNetGe(), sum);
+	}
+
+	@Test
+	public void multiSessionJsonSumsTotals()
+	{
+		final SessionRecord a = sample();
+		final SessionRecord b = laterSample();
+		final JsonObject o = new Gson().fromJson(JsonExporter.toJson(Arrays.asList(b, a), UTC, new Gson()), JsonObject.class);
+
+		assertEquals(2, o.get("sessionCount").getAsInt());
+		assertEquals(2 * a.getNetGe(), o.getAsJsonObject("totals").get("netGe").getAsLong());
+		assertEquals(2 * 3723, o.getAsJsonObject("totals").get("durationSeconds").getAsLong());
+		assertEquals("Moose", o.getAsJsonArray("sessions").get(0).getAsJsonObject().get("account").getAsString());
+		assertEquals("Alt", o.getAsJsonArray("sessions").get(1).getAsJsonObject().get("account").getAsString());
+	}
+
+	@Test
+	public void namesAreCleanedAndShownInExports()
+	{
+		assertEquals("Vorkath w/ new bow", SessionRecord.cleanName("  Vorkath \n w/   new bow\t "));
+		assertEquals(null, SessionRecord.cleanName("   "));
+		assertEquals(SessionRecord.MAX_NAME_LENGTH, SessionRecord.cleanName(new String(new char[100]).replace('\0', 'x')).length());
+
+		final SessionRecord rec = sample();
+		rec.setName("Vorkath *test*, run_2");
+		assertTrue(CsvExporter.toCsv(rec, UTC).contains("Name,\"Vorkath *test*, run_2\""));
+		assertEquals("Vorkath *test*, run_2",
+			new Gson().fromJson(JsonExporter.toJson(rec, UTC, new Gson()), JsonObject.class).get("name").getAsString());
+		// Markdown characters are escaped so the name can't break the Discord formatting
+		assertTrue(DiscordFormatter.format(rec, UTC).startsWith("**\uD83D\uDCB0 Vorkath \\*test\\*, run\\_2** \u2014 Moose"));
+		assertTrue(new Gson().fromJson(JsonExporter.toJson(sample(), UTC, new Gson()), JsonObject.class).get("name").isJsonNull());
+	}
+
 	@Test
 	public void historyRecordSurvivesGsonRoundTrip()
 	{
@@ -163,6 +239,7 @@ public class ExportTest
 		assertEquals(rec.getResult().getUsed(), r.getResult().getUsed());
 		assertEquals(rec.getResult().getCharges(), r.getResult().getCharges());
 		assertEquals(rec.getTopCosts(), r.getTopCosts());
+		assertEquals(null, r.getName()); // older saved sessions have no name field
 		System.out.println("JSON size for one session: " + json.length() + " chars");
 	}
 }

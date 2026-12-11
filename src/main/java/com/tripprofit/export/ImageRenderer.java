@@ -85,7 +85,16 @@ public final class ImageRenderer
 			g.setColor(Formats.GOLD);
 			g.fillRoundRect(x, y + 2, 4, 40, 4, 4);
 			g.setFont(bold.deriveFont(20f));
-			g.drawString("Trip Profit", x + 14, y + 20);
+			// Title: the session's name if it has one, trimmed to leave room for the account name
+			int accountW = 0;
+			if (record.getAccount() != null && !record.getAccount().isEmpty())
+			{
+				g.setFont(bold.deriveFont(15f));
+				accountW = g.getFontMetrics().stringWidth(record.getAccount()) + 12;
+				g.setFont(bold.deriveFont(20f));
+			}
+			g.drawString(fit(g.getFontMetrics(), record.hasName() ? record.getName() : "Trip Profit", w - 14 - accountW),
+				x + 14, y + 20);
 			if (record.getAccount() != null && !record.getAccount().isEmpty())
 			{
 				g.setFont(bold.deriveFont(15f));

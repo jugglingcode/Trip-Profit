@@ -8,6 +8,8 @@ import com.tripprofit.model.SessionRecord;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Spreadsheet-friendly CSV of one session.
@@ -31,33 +33,17 @@ public final class CsvExporter
 		final StringBuilder sb = new StringBuilder();
 
 		row(sb, "Trip Profit session");
+		row(sb, "Name", text(record.getName()));
 		row(sb, "Account", text(record.getAccount()));
 		row(sb, "Start", time(r.getStartTime(), zone));
 		row(sb, "End", time(r.getEndTime(), zone));
 		row(sb, "Duration", Formats.duration(r.getDurationMillis()));
 		sb.append("\r\n");
 
-		row(sb, "Type", "Item", "Quantity Change", "Unit", "GE Price (each)", "HA Price (each)", "Total GE", "Total HA");
-		for (ItemDelta d : r.getGained())
+		row(sb, ITEM_HEADER);
+		for (String[] fields : itemRows(r))
 		{
-			itemRow(sb, "Gained", d, 1);
-		}
-		for (ItemDelta d : r.getUsed())
-		{
-			itemRow(sb, "Used", d, -1);
-		}
-		for (ChargeUsage c : r.getCharges())
-		{
-			final boolean known = c.getStartCharges() >= 0 && c.getEndCharges() >= 0;
-			row(sb,
-				"Charges",
-				text(c.getName()),
-				known ? Long.toString(-c.getUsed()) : "",
-				"charges",
-				c.isValued() ? each(c.getGeValue(), c.getUsed()) : "",
-				c.isValued() ? each(c.getHaValue(), c.getUsed()) : "",
-				c.isValued() ? Long.toString(-c.getGeValue()) : "",
-				c.isValued() ? Long.toString(-c.getHaValue()) : "");
+			row(sb, fields);
 		}
 		sb.append("\r\n");
 
@@ -73,9 +59,103 @@ public final class CsvExporter
 		return sb.toString();
 	}
 
-	private static void itemRow(StringBuilder sb, String type, ItemDelta d, int sign)
+	/**
+	 * Several sessions in one spreadsheet, oldest first:
+	 * <ol>
+	 *   <li>a <b>Sessions</b> table, one row per session plus a Total row;</li>
+	 *   <li>an <b>Items</b> table with every changed item of every session, keyed by the
+	 *   session number from the first table (handy for pivot tables / SUMIF).</li>
+	 * </ol>
+	 */
+	public static String toCsv(List<SessionRecord> records, ZoneId zone)
 	{
-		row(sb,
+		final List<SessionRecord> sorted = SessionSort.oldestFirst(records);
+		final StringBuilder sb = new StringBuilder();
+
+		row(sb, "Trip Profit export", sorted.size() + " sessions");
+		sb.append("\r\n");
+
+		row(sb, "Sessions");
+		row(sb, "Session", "Name", "Account", "Start", "End", "Duration",
+			"GE Gained", "GE Used", "HA Gained", "HA Used", "Net GE", "Net HA");
+		long ms = 0, geGained = 0, geUsed = 0, haGained = 0, haUsed = 0;
+		int n = 1;
+		for (SessionRecord rec : sorted)
+		{
+			final ProfitResult r = rec.getResult();
+			row(sb, Integer.toString(n++), text(rec.getName()), text(rec.getAccount()),
+				time(r.getStartTime(), zone), time(r.getEndTime(), zone), Formats.duration(r.getDurationMillis()),
+				Long.toString(r.getGeGained()), Long.toString(r.getGeUsed()),
+				Long.toString(r.getHaGained()), Long.toString(r.getHaUsed()),
+				Long.toString(r.getNetGe()), Long.toString(r.getNetHa()));
+			ms += r.getDurationMillis();
+			geGained += r.getGeGained();
+			geUsed += r.getGeUsed();
+			haGained += r.getHaGained();
+			haUsed += r.getHaUsed();
+		}
+		row(sb, "Total", "", "", "", "", Formats.duration(ms),
+			Long.toString(geGained), Long.toString(geUsed), Long.toString(haGained), Long.toString(haUsed),
+			Long.toString(geGained - geUsed), Long.toString(haGained - haUsed));
+		sb.append("\r\n");
+
+		row(sb, "Items");
+		final String[] header = new String[ITEM_HEADER.length + 2];
+		header[0] = "Session";
+		header[1] = "Account";
+		System.arraycopy(ITEM_HEADER, 0, header, 2, ITEM_HEADER.length);
+		row(sb, header);
+		n = 1;
+		for (SessionRecord rec : sorted)
+		{
+			for (String[] fields : itemRows(rec.getResult()))
+			{
+				final String[] withSession = new String[fields.length + 2];
+				withSession[0] = Integer.toString(n);
+				withSession[1] = text(rec.getAccount());
+				System.arraycopy(fields, 0, withSession, 2, fields.length);
+				row(sb, withSession);
+			}
+			n++;
+		}
+		return sb.toString();
+	}
+
+	private static final String[] ITEM_HEADER = {
+		"Type", "Item", "Quantity Change", "Unit", "GE Price (each)", "HA Price (each)", "Total GE", "Total HA"
+	};
+
+	/** Gained, then used, then charge rows, matching {@link #ITEM_HEADER}. */
+	private static List<String[]> itemRows(ProfitResult r)
+	{
+		final List<String[]> rows = new ArrayList<>();
+		for (ItemDelta d : r.getGained())
+		{
+			rows.add(itemFields("Gained", d, 1));
+		}
+		for (ItemDelta d : r.getUsed())
+		{
+			rows.add(itemFields("Used", d, -1));
+		}
+		for (ChargeUsage c : r.getCharges())
+		{
+			final boolean known = c.getStartCharges() >= 0 && c.getEndCharges() >= 0;
+			rows.add(new String[]{
+				"Charges",
+				text(c.getName()),
+				known ? Long.toString(-c.getUsed()) : "",
+				"charges",
+				c.isValued() ? each(c.getGeValue(), c.getUsed()) : "",
+				c.isValued() ? each(c.getHaValue(), c.getUsed()) : "",
+				c.isValued() ? Long.toString(-c.getGeValue()) : "",
+				c.isValued() ? Long.toString(-c.getHaValue()) : ""});
+		}
+		return rows;
+	}
+
+	private static String[] itemFields(String type, ItemDelta d, int sign)
+	{
+		return new String[]{
 			type,
 			text(d.getName()),
 			Long.toString(sign * d.getQuantity()),
@@ -83,7 +163,7 @@ public final class CsvExporter
 			each(d.getGeValue(), d.getQuantity()),
 			each(d.getHaValue(), d.getQuantity()),
 			Long.toString(sign * d.getGeValue()),
-			Long.toString(sign * d.getHaValue()));
+			Long.toString(sign * d.getHaValue())};
 	}
 
 	private static void totals(StringBuilder sb, String label, long ge, long ha)
