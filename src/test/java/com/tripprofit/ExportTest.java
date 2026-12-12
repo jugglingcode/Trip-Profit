@@ -223,6 +223,30 @@ public class ExportTest
 	}
 
 	@Test
+	public void killsAppearInEveryExport()
+	{
+		final SessionRecord rec = sample();
+		rec.setKills(java.util.Arrays.asList(
+			new com.tripprofit.model.KillEntry(com.tripprofit.model.KillEntry.Type.NPC, "Vorkath", 8061, -1, 732, 7, 1_400_000, 90_000),
+			new com.tripprofit.model.KillEntry(com.tripprofit.model.KillEntry.Type.NPC, "Zombified Spawn", 8063, -1, 64, 2, 0, 0)));
+
+		final String csv = CsvExporter.toCsv(rec, UTC);
+		assertTrue(csv.contains("Kills\r\nKilled,Type,Count,Combat Level,Loot GE,Loot HA\r\nVorkath,Kill,7,732,1400000,90000\r\n"));
+
+		final JsonObject o = new Gson().fromJson(JsonExporter.toJson(rec, UTC, new Gson()), JsonObject.class);
+		assertEquals(9, o.getAsJsonObject("totals").get("kills").getAsInt());
+		assertEquals("Vorkath", o.getAsJsonArray("kills").get(0).getAsJsonObject().get("name").getAsString());
+		assertEquals(8061, o.getAsJsonArray("kills").get(0).getAsJsonObject().get("npcId").getAsInt());
+
+		assertTrue(DiscordFormatter.format(rec, UTC).contains("**Kills:** Vorkath x7 · Zombified Spawn x2\n"));
+
+		// Multi-session CSV gets a Kills table keyed by session, before the Items table
+		final String multi = CsvExporter.toCsv(Arrays.asList(rec, laterSample()), UTC);
+		assertTrue(multi.contains("Session,Killed,Type,Count,Combat Level,Loot GE,Loot HA\r\n1,Vorkath,Kill,7,"));
+		assertTrue(multi.indexOf("Session,Killed") < multi.indexOf("\r\nItems\r\n"));
+	}
+
+	@Test
 	public void historyRecordSurvivesGsonRoundTrip()
 	{
 		final Gson gson = new Gson();
@@ -240,6 +264,7 @@ public class ExportTest
 		assertEquals(rec.getResult().getCharges(), r.getResult().getCharges());
 		assertEquals(rec.getTopCosts(), r.getTopCosts());
 		assertEquals(null, r.getName()); // older saved sessions have no name field
+		assertTrue(r.getKills().isEmpty()); // ...and no kills
 		System.out.println("JSON size for one session: " + json.length() + " chars");
 	}
 }

@@ -6,6 +6,8 @@ import com.google.inject.Provides;
 import com.tripprofit.charges.ChargeTracker;
 import com.tripprofit.export.ExportService;
 import com.tripprofit.history.SessionHistory;
+import com.tripprofit.kills.NpcIconService;
+import com.tripprofit.model.KillEntry;
 import com.tripprofit.model.ProfitResult;
 import com.tripprofit.model.SessionRecord;
 import com.tripprofit.model.Snapshot;
@@ -33,9 +35,11 @@ import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.events.RuneScapeProfileChanged;
+import net.runelite.client.events.ServerNpcLoot;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
+import net.runelite.client.plugins.loottracker.LootReceived;
 import net.runelite.client.ui.ClientToolbar;
 import net.runelite.client.ui.NavigationButton;
 import net.runelite.client.ui.overlay.OverlayManager;
@@ -103,6 +107,12 @@ public class TripProfitPlugin extends Plugin
 	private LootingBagCache lootingBagCache;
 
 	@Inject
+	private KillTracker killTracker;
+
+	@Inject
+	private NpcIconService npcIconService;
+
+	@Inject
 	private ProfitCalculator calculator;
 
 	@Inject
@@ -137,7 +147,7 @@ public class TripProfitPlugin extends Plugin
 	protected void startUp()
 	{
 		sessionHistory.load();
-		panel = new TripProfitPanel(this, itemManager, config, sessionHistory, exportService);
+		panel = new TripProfitPanel(this, itemManager, config, sessionHistory, exportService, npcIconService);
 
 		final BufferedImage icon = ImageUtil.loadImageResource(getClass(), "icon.png");
 		navButton = NavigationButton.builder()
@@ -169,6 +179,7 @@ public class TripProfitPlugin extends Plugin
 		navButton = null;
 		startSnapshot = null; // still persisted; restored when the plugin is re-enabled
 		liveResult = null;
+		npcIconService.clear();
 	}
 
 	/** True while a trip is running. Client thread (overlay render). */
@@ -219,8 +230,9 @@ public class TripProfitPlugin extends Plugin
 			return;
 		}
 		final ProfitResult result = calculateAgainstStart(snapshotService.capture().getSnapshot());
+		final List<KillEntry> kills = killTracker.getKills();
 		liveResult = result;
-		toPanel(p -> p.onLiveUpdate(result));
+		toPanel(p -> p.onLiveUpdate(result, kills));
 	}
 
 	private ProfitResult calculateAgainstStart(Snapshot end)
@@ -243,15 +255,30 @@ public class TripProfitPlugin extends Plugin
 	@Subscribe
 	public void onChatMessage(ChatMessage event)
 	{
-		if (!config.trackCharges())
+		final ChatMessageType type = event.getType();
+		if (type != ChatMessageType.GAMEMESSAGE && type != ChatMessageType.SPAM)
 		{
 			return;
 		}
-		final ChatMessageType type = event.getType();
-		if (type == ChatMessageType.GAMEMESSAGE || type == ChatMessageType.SPAM)
+		killTracker.onGameMessage(event.getMessage()); // pickpocket detection
+		if (config.trackCharges())
 		{
 			chargeTracker.onGameMessage(event.getMessage());
 		}
+	}
+
+	/** An NPC kill, attributed by the game's own loot tracker (see KillTracker). */
+	@Subscribe
+	public void onServerNpcLoot(ServerNpcLoot event)
+	{
+		killTracker.onServerNpcLoot(event.getComposition(), event.getItems());
+	}
+
+	/** Barrows/raids/chests and pickpockets, posted by RuneLite's Loot Tracker plugin. */
+	@Subscribe
+	public void onLootReceived(LootReceived event)
+	{
+		killTracker.onLootReceived(event);
 	}
 
 	@Subscribe
@@ -263,7 +290,8 @@ public class TripProfitPlugin extends Plugin
 		}
 		final String key = event.getKey();
 		if (SessionHistory.KEY.equals(key) || TripProfitConfig.KEY_ACTIVE_SESSION.equals(key)
-			|| TripProfitConfig.KEY_CHARGE_STATE.equals(key))
+			|| TripProfitConfig.KEY_CHARGE_STATE.equals(key) || KillTracker.KEY_ACTIVE_KILLS.equals(key)
+			|| LootingBagCache.KEY.equals(key))
 		{
 			return; // our own saved data, not a setting the user changed
 		}
@@ -294,6 +322,7 @@ public class TripProfitPlugin extends Plugin
 			final SnapshotService.Capture capture = snapshotService.capture();
 			startSnapshot = capture.getSnapshot();
 			persistSession();
+			killTracker.start();
 			log.info("Profit session started ({} item types, {} charged items)",
 				capture.getItemTypes(), capture.getChargedItems());
 
@@ -331,6 +360,8 @@ public class TripProfitPlugin extends Plugin
 				result.getNetGe(), result.getNetHa(), result.getUsed().size(), result.getGained().size(), result.getCharges().size());
 
 			final SessionRecord record = SessionRecord.create(accountName(), result);
+			record.setKills(killTracker.getKills());
+			killTracker.stop();
 			if (config.historySize() > 0)
 			{
 				sessionHistory.add(record);
@@ -346,6 +377,7 @@ public class TripProfitPlugin extends Plugin
 		{
 			startSnapshot = null;
 			liveResult = null;
+			killTracker.stop();
 			configManager.unsetRSProfileConfiguration(TripProfitConfig.GROUP, TripProfitConfig.KEY_ACTIVE_SESSION);
 			toPanel(TripProfitPanel::onSessionCancelled);
 		});
@@ -383,6 +415,8 @@ public class TripProfitPlugin extends Plugin
 				log.warn("Discarding unreadable saved session", e);
 			}
 		}
+
+		killTracker.load(startSnapshot != null);
 
 		if (startSnapshot != null)
 		{

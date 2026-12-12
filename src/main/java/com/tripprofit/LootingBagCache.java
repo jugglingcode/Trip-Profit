@@ -34,7 +34,7 @@ import net.runelite.client.config.ConfigManager;
 @Singleton
 class LootingBagCache
 {
-	private static final String KEY = "lootingBag";
+	static final String KEY = "lootingBag";
 
 	@Data
 	@NoArgsConstructor

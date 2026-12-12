@@ -1,6 +1,7 @@
 package com.tripprofit.export;
 
 import com.tripprofit.Formats;
+import com.tripprofit.model.KillEntry;
 import com.tripprofit.model.ProfitResult;
 import com.tripprofit.model.SessionRecord;
 import java.time.Instant;
@@ -56,6 +57,23 @@ public final class DiscordFormatter
 			.append(" → ")
 			.append(CLOCK.format(Instant.ofEpochMilli(r.getEndTime()).atZone(zone)))
 			.append("` · **").append(Formats.duration(r.getDurationMillis())).append("**\n");
+
+		if (!record.getKills().isEmpty())
+		{
+			// "Kills: Vorkath x37 · Zulrah x3 (+2 more)"
+			final List<KillEntry> kills = record.getKills();
+			sb.append("**Kills:** ");
+			for (int i = 0; i < Math.min(3, kills.size()); i++)
+			{
+				sb.append(i == 0 ? "" : " · ").append(escapeMarkdown(kills.get(i).getName()))
+					.append(" x").append(kills.get(i).getCount());
+			}
+			if (kills.size() > 3)
+			{
+				sb.append(" (+").append(kills.size() - 3).append(" more)");
+			}
+			sb.append('\n');
+		}
 
 		sb.append("```diff\n");
 		line(sb, sign(r.getNetGe()), "Net profit (GE)", Formats.signedGp(r.getNetGe())

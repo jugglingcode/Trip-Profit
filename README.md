@@ -74,6 +74,16 @@ Files are saved through RuneLite's file chooser, only where you pick.
 
 ---
 
+## Kills
+
+Each trip lists what you killed, one row per kind of monster (e.g. *Vorkath x7*, *Zombified Spawn x2*), with a small picture drawn from the monster's own model and the value of what it dropped. The summary adds **Kills** and **GE profit / kill**.
+
+- NPC kills come from the game's own loot tracker (relayed by RuneLite), so the server decides whose kill it was. Damaging something another player kills doesn't count. A kill that drops nothing isn't counted (rare).
+- With RuneLite's **Loot Tracker** plugin on, Barrows, raids, the Gauntlet, clue caskets and pickpockets are listed too.
+- Kills are saved with the session and included in CSV, JSON and Discord exports. Turn it off with **Track kills**.
+
+---
+
 ## Live tracking & overlay
 
 While a trip is running, the plugin re-checks what you're carrying every few seconds (**Live update interval**, default 3 s). The Session tab then shows the live breakdown of what you've used and gained so far. End Trip still does one final, fresh calculation.

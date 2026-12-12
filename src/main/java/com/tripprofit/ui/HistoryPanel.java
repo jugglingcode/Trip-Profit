@@ -3,6 +3,8 @@ package com.tripprofit.ui;
 import com.tripprofit.Formats;
 import com.tripprofit.TripProfitConfig;
 import com.tripprofit.export.ExportAction;
+import com.tripprofit.kills.NpcIconService;
+import com.tripprofit.model.KillEntry;
 import com.tripprofit.model.SessionRecord;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -67,11 +69,11 @@ class HistoryPanel extends JPanel
 	private boolean selecting;
 	private final Set<String> selectedIds = new LinkedHashSet<>();
 
-	HistoryPanel(ItemManager itemManager, TripProfitConfig config, Actions actions)
+	HistoryPanel(ItemManager itemManager, NpcIconService npcIcons, TripProfitConfig config, Actions actions)
 	{
 		super(new GridBagLayout());
 		this.actions = actions;
-		this.detailView = new ResultsView(itemManager, config, actions);
+		this.detailView = new ResultsView(itemManager, npcIcons, config, actions);
 		setOpaque(false);
 		render();
 	}
@@ -222,6 +224,21 @@ class HistoryPanel extends JPanel
 		content.add(pair(r.getAccount() == null ? "" : r.getAccount(), ResultsView.MUTED,
 			Formats.signedGp(r.getNetGe()) + " GE", Formats.colorFor(r.getNetGe())), c);
 		c.gridy++;
+		if (!r.getKills().isEmpty())
+		{
+			// "Vorkath x37, Spawn x2" — what this trip was about, at a glance
+			final StringBuilder sb = new StringBuilder();
+			for (KillEntry k : r.getKills().subList(0, Math.min(3, r.getKills().size())))
+			{
+				sb.append(sb.length() == 0 ? "" : ", ").append(k.getName()).append(" x").append(k.getCount());
+			}
+			final JLabel kills = new JLabel(sb.toString());
+			kills.setFont(FontManager.getRunescapeSmallFont());
+			kills.setForeground(Formats.GOLD);
+			c.insets = new Insets(2, 0, 0, 0);
+			content.add(kills, c);
+			c.gridy++;
+		}
 		if (r.getTopCosts() != null && !r.getTopCosts().isEmpty())
 		{
 			final JLabel top = new JLabel("Top costs: " + String.join(", ", r.getTopCosts().subList(0, Math.min(3, r.getTopCosts().size()))));

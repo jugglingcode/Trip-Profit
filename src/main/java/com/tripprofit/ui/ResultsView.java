@@ -4,7 +4,10 @@ import com.tripprofit.Formats;
 import com.tripprofit.TripProfitConfig;
 import com.tripprofit.export.ExportAction;
 import com.tripprofit.model.ChargeUsage;
+import com.tripprofit.kills.KillTally;
+import com.tripprofit.kills.NpcIconService;
 import com.tripprofit.model.ItemDelta;
+import com.tripprofit.model.KillEntry;
 import com.tripprofit.model.ProfitResult;
 import com.tripprofit.model.SessionRecord;
 import java.awt.BorderLayout;
@@ -49,6 +52,7 @@ class ResultsView extends JPanel
 	}
 
 	private final ItemManager itemManager;
+	private final NpcIconService npcIcons;
 	private final TripProfitConfig config;
 	private final Actions actions;
 
@@ -60,11 +64,13 @@ class ResultsView extends JPanel
 	private boolean usedCollapsed;
 	private boolean gainedCollapsed;
 	private boolean chargesCollapsed;
+	private boolean killsCollapsed;
 
-	ResultsView(ItemManager itemManager, TripProfitConfig config, Actions actions)
+	ResultsView(ItemManager itemManager, NpcIconService npcIcons, TripProfitConfig config, Actions actions)
 	{
 		super(new GridBagLayout());
 		this.itemManager = itemManager;
+		this.npcIcons = npcIcons;
 		this.config = config;
 		this.actions = actions;
 		setOpaque(false);
@@ -81,13 +87,13 @@ class ResultsView extends JPanel
 	 * Show an in-progress result. Called every few seconds, so it only rebuilds the view when
 	 * something actually changed; otherwise rows would flicker and tooltips would vanish.
 	 */
-	void setLive(ProfitResult result)
+	void setLive(ProfitResult result, List<KillEntry> kills)
 	{
-		if (live && record != null && sameContent(record.getResult(), result))
+		if (live && record != null && sameContent(record.getResult(), result) && record.getKills().equals(kills))
 		{
 			return;
 		}
-		this.record = new SessionRecord("live", "", result, Collections.emptyList());
+		this.record = new SessionRecord("live", "", result, Collections.emptyList(), null, kills);
 		this.live = true;
 		render();
 	}
@@ -139,6 +145,11 @@ class ResultsView extends JPanel
 			}
 
 			c.insets = new Insets(8, 0, 0, 0);
+			if (!record.getKills().isEmpty())
+			{
+				add(buildKillSection(record.getKills()), c);
+				c.gridy++;
+			}
 			add(buildItemSection("Used", r.getUsed(), true, usedCollapsed, v -> usedCollapsed = v), c);
 			c.gridy++;
 			add(buildItemSection("Gained", r.getGained(), false, gainedCollapsed, v -> gainedCollapsed = v), c);
@@ -258,6 +269,15 @@ class ResultsView extends JPanel
 		c.insets = new Insets(6, 0, 0, 0);
 		p.add(summaryLine("Net profit (HA)", r.getNetHa(), true), c);
 		c.gridy++;
+		final int kills = KillTally.totalKills(record.getKills());
+		if (kills > 0)
+		{
+			c.insets = new Insets(2, 0, 0, 0);
+			p.add(textLine("Kills", Formats.exact(kills)), c);
+			c.gridy++;
+			p.add(summaryLine("GE profit / kill", r.getNetGe() / kills, true), c);
+			c.gridy++;
+		}
 		c.insets = new Insets(2, 0, 0, 0);
 		if (!live)
 		{
@@ -319,6 +339,65 @@ class ResultsView extends JPanel
 		}
 		return section(title + " (" + rows.size() + ")", (used ? "-" : "+") + Formats.gp(total),
 			used ? Formats.LOSS : Formats.PROFIT, body, collapsed, toggle);
+	}
+
+	private JPanel buildKillSection(List<KillEntry> rows)
+	{
+		final long loot = rows.stream().mapToLong(KillEntry::getLootGe).sum();
+		final int kills = KillTally.totalKills(rows);
+		final JPanel body = new JPanel(new GridBagLayout());
+		body.setOpaque(false);
+		final GridBagConstraints c = column();
+		c.insets = new Insets(2, 0, 0, 0);
+		for (KillEntry k : rows)
+		{
+			body.add(killRow(k), c);
+			c.gridy++;
+		}
+		final String title = kills > 0 ? "Kills (" + kills + ")" : "Loot sources (" + rows.size() + ")";
+		final JPanel section = section(title, Formats.gp(loot) + " dropped", Formats.GOLD, body, killsCollapsed,
+			v -> killsCollapsed = v);
+		section.setToolTipText("What dropped, for information. Profit above comes from what you carried at Start and End.");
+		return section;
+	}
+
+	private JPanel killRow(KillEntry k)
+	{
+		final JPanel row = rowPanel();
+
+		final JLabel icon = iconLabel();
+		if (k.getNpcId() >= 0)
+		{
+			npcIcons.getIcon(k.getNpcId()).addTo(icon); // drawn from the monster's own model
+		}
+		else if (k.getIconItemId() > 0)
+		{
+			itemManager.getImage(k.getIconItemId()).addTo(icon); // events: their best drop
+		}
+		row.add(icon, BorderLayout.WEST);
+
+		final String what;
+		switch (k.getType())
+		{
+			case EVENT:
+				what = "x" + Formats.exact(k.getCount()) + (k.getCount() == 1 ? " completion" : " completions");
+				break;
+			case PICKPOCKET:
+				what = "x" + Formats.exact(k.getCount()) + " pickpocketed";
+				break;
+			case NPC:
+			default:
+				what = "x" + Formats.exact(k.getCount()) + (k.getCombatLevel() > 0 ? "  (lvl " + k.getCombatLevel() + ")" : "");
+				break;
+		}
+		row.add(twoLines(k.getName(), Color.WHITE, what, Formats.GOLD), BorderLayout.CENTER);
+		row.add(valueColumn(k.getLootGe(), k.getLootHa()), BorderLayout.EAST);
+
+		row.setToolTipText("<html><b>" + k.getName() + "</b><br>" + what.trim()
+			+ "<br>Dropped: " + Formats.exact(k.getLootGe()) + " gp GE / " + Formats.exact(k.getLootHa()) + " gp HA"
+			+ (k.getCount() > 1 ? "<br>Per kill: " + Formats.exact(k.getLootGe() / k.getCount()) + " gp GE" : "")
+			+ "</html>");
+		return row;
 	}
 
 	private JPanel buildChargeSection(List<ChargeUsage> rows)

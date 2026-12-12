@@ -5,7 +5,9 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.tripprofit.Formats;
 import com.tripprofit.model.ChargeUsage;
+import com.tripprofit.kills.KillTally;
 import com.tripprofit.model.ItemDelta;
+import com.tripprofit.model.KillEntry;
 import com.tripprofit.model.ProfitResult;
 import com.tripprofit.model.SessionRecord;
 import java.time.Instant;
@@ -21,9 +23,10 @@ import java.util.List;
  * <pre>
  * { "name" (null if unnamed), "account", "start", "end" (ISO-8601 with offset), "durationSeconds", "duration",
  *   "totals": { geGained, geUsed, haGained, haUsed, geChargeCost, haChargeCost, netGe, netHa, netGePerHour },
- *   "gained": [ item... ], "used": [ item... ], "charges": [ charge... ] }
+ *   "gained": [ item... ], "used": [ item... ], "charges": [ charge... ], "kills": [ kill... ] }
  * item   = { itemId, name, quantity, unit (null for plain items), geEach, haEach, geTotal, haTotal }
  * charge = { itemId, name, startCharges, endCharges, used, valued, geTotal, haTotal, note }
+ * kill   = { name, type (NPC/EVENT/PICKPOCKET), npcId, combatLevel, count, lootGe, lootHa }
  * </pre>
  * All values are positive from the row's point of view; "used" rows cost their totals.
  *
@@ -48,7 +51,7 @@ public final class JsonExporter
 	public static String toJson(List<SessionRecord> records, ZoneId zone, Gson gson)
 	{
 		final List<SessionRecord> sorted = SessionSort.oldestFirst(records);
-		long geGained = 0, geUsed = 0, haGained = 0, haUsed = 0, geCharge = 0, haCharge = 0, ms = 0;
+		long geGained = 0, geUsed = 0, haGained = 0, haUsed = 0, geCharge = 0, haCharge = 0, ms = 0, kills = 0;
 		final JsonArray sessions = new JsonArray();
 		for (SessionRecord rec : sorted)
 		{
@@ -60,6 +63,7 @@ public final class JsonExporter
 			geCharge += r.getGeChargeCost();
 			haCharge += r.getHaChargeCost();
 			ms += r.getDurationMillis();
+			kills += KillTally.totalKills(rec.getKills());
 			sessions.add(session(rec, zone));
 		}
 
@@ -74,6 +78,7 @@ public final class JsonExporter
 		totals.addProperty("haChargeCost", haCharge);
 		totals.addProperty("netGe", geGained - geUsed);
 		totals.addProperty("netHa", haGained - haUsed);
+		totals.addProperty("kills", kills);
 
 		final JsonObject root = new JsonObject();
 		root.addProperty("sessionCount", sorted.size());
@@ -108,6 +113,7 @@ public final class JsonExporter
 		totals.addProperty("netGe", r.getNetGe());
 		totals.addProperty("netHa", r.getNetHa());
 		totals.addProperty("netGePerHour", r.getNetGePerHour());
+		totals.addProperty("kills", KillTally.totalKills(record.getKills()));
 		root.add("totals", totals);
 
 		root.add("gained", items(r.getGained()));
@@ -129,6 +135,21 @@ public final class JsonExporter
 			charges.add(o);
 		}
 		root.add("charges", charges);
+
+		final JsonArray kills = new JsonArray();
+		for (KillEntry k : record.getKills())
+		{
+			final JsonObject o = new JsonObject();
+			o.addProperty("name", k.getName());
+			o.addProperty("type", k.getType().name());
+			o.addProperty("npcId", k.getNpcId() >= 0 ? k.getNpcId() : null);
+			o.addProperty("combatLevel", k.getCombatLevel() > 0 ? k.getCombatLevel() : null);
+			o.addProperty("count", k.getCount());
+			o.addProperty("lootGe", k.getLootGe());
+			o.addProperty("lootHa", k.getLootHa());
+			kills.add(o);
+		}
+		root.add("kills", kills);
 		return root;
 	}
 

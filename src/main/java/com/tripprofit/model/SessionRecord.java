@@ -3,6 +3,7 @@ package com.tripprofit.model;
 import com.tripprofit.Formats;
 import com.tripprofit.export.TopItems;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import lombok.AllArgsConstructor;
@@ -29,13 +30,26 @@ public class SessionRecord
 	private List<String> topCosts = new ArrayList<>();
 	/** Optional user-given name, e.g. "Vorkath w/ new bow". Null or empty = unnamed. */
 	private String name;
+	/** What was killed during the trip, one row per kind of monster. Empty for older sessions. */
+	private List<KillEntry> kills = new ArrayList<>();
 
 	/** Longest name we keep; long enough for a note, short enough for the side panel. */
 	public static final int MAX_NAME_LENGTH = 60;
 
 	public SessionRecord(String id, String account, ProfitResult result, List<String> topCosts)
 	{
-		this(id, account, result, topCosts, null);
+		this(id, account, result, topCosts, null, new ArrayList<>());
+	}
+
+	public SessionRecord(String id, String account, ProfitResult result, List<String> topCosts, String name)
+	{
+		this(id, account, result, topCosts, name, new ArrayList<>());
+	}
+
+	/** Never null, even for sessions saved before kill tracking existed. */
+	public List<KillEntry> getKills()
+	{
+		return kills == null ? Collections.emptyList() : kills;
 	}
 
 	public static SessionRecord create(String account, ProfitResult result)

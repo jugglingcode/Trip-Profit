@@ -6,6 +6,8 @@ import com.tripprofit.TripProfitPlugin;
 import com.tripprofit.export.ExportAction;
 import com.tripprofit.export.ExportService;
 import com.tripprofit.history.SessionHistory;
+import com.tripprofit.kills.NpcIconService;
+import com.tripprofit.model.KillEntry;
 import com.tripprofit.model.ProfitResult;
 import com.tripprofit.model.SessionRecord;
 import java.awt.BorderLayout;
@@ -90,7 +92,7 @@ public class TripProfitPanel extends PluginPanel
 	private long sessionStart;
 
 	public TripProfitPanel(TripProfitPlugin plugin, ItemManager itemManager, TripProfitConfig config,
-		SessionHistory history, ExportService exportService)
+		SessionHistory history, ExportService exportService, NpcIconService npcIcons)
 	{
 		super();
 		this.plugin = plugin;
@@ -99,8 +101,8 @@ public class TripProfitPanel extends PluginPanel
 		this.exportService = exportService;
 
 		final PanelActions actions = new PanelActions();
-		liveView = new ResultsView(itemManager, config, actions);
-		historyPanel = new HistoryPanel(itemManager, config, actions);
+		liveView = new ResultsView(itemManager, npcIcons, config, actions);
+		historyPanel = new HistoryPanel(itemManager, npcIcons, config, actions);
 
 		setLayout(new BorderLayout());
 		setBorder(new EmptyBorder(10, 10, 10, 10));
@@ -237,11 +239,11 @@ public class TripProfitPanel extends PluginPanel
 	}
 
 	/** Live breakdown of the running trip. Ignored if the session has already ended. */
-	public void onLiveUpdate(ProfitResult result)
+	public void onLiveUpdate(ProfitResult result, List<KillEntry> kills)
 	{
 		if (active)
 		{
-			liveView.setLive(result);
+			liveView.setLive(result, kills);
 		}
 	}
 

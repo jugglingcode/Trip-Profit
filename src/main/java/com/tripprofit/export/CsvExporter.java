@@ -3,6 +3,7 @@ package com.tripprofit.export;
 import com.tripprofit.Formats;
 import com.tripprofit.model.ChargeUsage;
 import com.tripprofit.model.ItemDelta;
+import com.tripprofit.model.KillEntry;
 import com.tripprofit.model.ProfitResult;
 import com.tripprofit.model.SessionRecord;
 import java.time.Instant;
@@ -46,6 +47,17 @@ public final class CsvExporter
 			row(sb, fields);
 		}
 		sb.append("\r\n");
+
+		if (!record.getKills().isEmpty())
+		{
+			row(sb, "Kills");
+			row(sb, KILL_HEADER);
+			for (KillEntry k : record.getKills())
+			{
+				row(sb, killFields(k));
+			}
+			sb.append("\r\n");
+		}
 
 		row(sb, "Summary", "", "", "", "", "", "GE", "HA");
 		totals(sb, "Total gained", r.getGeGained(), r.getHaGained());
@@ -99,6 +111,34 @@ public final class CsvExporter
 			Long.toString(geGained - geUsed), Long.toString(haGained - haUsed));
 		sb.append("\r\n");
 
+		boolean anyKills = false;
+		for (SessionRecord rec : sorted)
+		{
+			anyKills |= !rec.getKills().isEmpty();
+		}
+		if (anyKills)
+		{
+			row(sb, "Kills");
+			final String[] killHeader = new String[KILL_HEADER.length + 1];
+			killHeader[0] = "Session";
+			System.arraycopy(KILL_HEADER, 0, killHeader, 1, KILL_HEADER.length);
+			row(sb, killHeader);
+			int s = 1;
+			for (SessionRecord rec : sorted)
+			{
+				for (KillEntry k : rec.getKills())
+				{
+					final String[] fields = killFields(k);
+					final String[] withSession = new String[fields.length + 1];
+					withSession[0] = Integer.toString(s);
+					System.arraycopy(fields, 0, withSession, 1, fields.length);
+					row(sb, withSession);
+				}
+				s++;
+			}
+			sb.append("\r\n");
+		}
+
 		row(sb, "Items");
 		final String[] header = new String[ITEM_HEADER.length + 2];
 		header[0] = "Session";
@@ -119,6 +159,19 @@ public final class CsvExporter
 			n++;
 		}
 		return sb.toString();
+	}
+
+	private static final String[] KILL_HEADER = {"Killed", "Type", "Count", "Combat Level", "Loot GE", "Loot HA"};
+
+	private static String[] killFields(KillEntry k)
+	{
+		return new String[]{
+			text(k.getName()),
+			k.getType() == KillEntry.Type.NPC ? "Kill" : k.getType() == KillEntry.Type.EVENT ? "Event" : "Pickpocket",
+			Integer.toString(k.getCount()),
+			k.getCombatLevel() > 0 ? Integer.toString(k.getCombatLevel()) : "",
+			Long.toString(k.getLootGe()),
+			Long.toString(k.getLootHa())};
 	}
 
 	private static final String[] ITEM_HEADER = {

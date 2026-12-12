@@ -122,6 +122,19 @@ public interface TripProfitConfig extends Config
 	}
 
 	@ConfigItem(
+		keyName = "trackKills",
+		name = "Track kills",
+		description = "List the monsters you kill during a trip (and Barrows/raids/chest loot and pickpockets "
+			+ "when RuneLite's Loot Tracker plugin is on). Kills that drop nothing aren't counted.",
+		position = 5,
+		section = trackingSection
+	)
+	default boolean trackKills()
+	{
+		return true;
+	}
+
+	@ConfigItem(
 		keyName = "groupDoses",
 		name = "Group doses & charges",
 		description = "Combine items like 'Prayer potion(4)' / '(3)' or 'Ring of dueling(8)' / '(7)' into one row counted in doses or charges",
